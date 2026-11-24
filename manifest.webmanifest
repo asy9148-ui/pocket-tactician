@@ -1,0 +1,16 @@
+{
+  "id": "./",
+  "name": "Pocket Tactician",
+  "short_name": "Pocket Tactics",
+  "description": "나만의 축구 스쿼드를 만들고 전술 매치업을 시뮬레이션하세요.",
+  "lang": "ko",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#101411",
+  "theme_color": "#101411",
+  "icons": [
+    { "src": "assets/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "assets/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

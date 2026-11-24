@@ -1,0 +1,15 @@
+{
+  "name": "pocket-tactician",
+  "version": "0.1.0",
+  "private": true,
+  "description": "로컬에서 실행하는 축구 스쿼드 및 전술 시뮬레이터",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "dependencies": {
+    "pg": "8.23.1"
+  }
+}
