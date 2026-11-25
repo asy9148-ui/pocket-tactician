@@ -69,9 +69,48 @@ function registeredTeams(teams) {
   return `<section class="panel admin-teams">
     <div class="panel-title"><h2>등록된 공용 팀</h2><span class="formation-chip">${teams.length}팀</span></div>
     ${teams.length ? `<ul>${teams.map((team) => `<li>${crest(team)}
-      <div><strong>${esc(team.name)}</strong><small>${esc(team.league || "관리자 등록")} · 선수 ${team.players?.length ?? 0}명</small></div>
+      <div><strong>${esc(team.name)}</strong><small>${esc(team.league || "관리자 등록")} · ${esc(team.formation)} · ${esc(TACTICS[team.tactic]?.name)}</small></div>
+      <button class="btn quiet" type="button" data-action="admin-edit-tactics" data-id="${esc(team.id)}">전술 수정</button>
     </li>`).join("")}</ul>` : '<p class="admin-note">등록된 공용 팀이 없어요.</p>'}
   </section>`;
+}
+
+function tacticsForm(team, busy) {
+  const formation = Object.keys(FORMATIONS).map((name) => [name, name]);
+  const tactics = Object.entries(TACTICS).map(([code, { name }]) => [code, name]);
+  const sources = [...(team.tacticsSource?.formation ?? []), ...(team.tacticsSource?.style ?? [])];
+  return `<section class="panel" id="admin-tactics-panel">
+    <div class="panel-title"><div><h2>${esc(team.name)} 전술 수정</h2><p>이 팀을 상대할 때 적용되는 기본 포메이션과 전술이에요.</p></div></div>
+    ${sources.length ? `<ul class="admin-tactics-sources">${[...new Map(sources.map((source) => [source.url, source])).values()].map(({ url, label, date }) =>
+      `<li><a class="text-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(date)} · ${esc(label)}</a></li>`).join("")}</ul>` : ""}
+    <form data-form="admin-tactics" data-id="${esc(team.id)}">
+      <fieldset class="admin-fieldset"${busy ? " disabled" : ""}>
+        <div class="admin-meta-grid">
+          <label class="admin-field">포메이션<select name="formation">${options(formation, team.formation)}</select></label>
+          <label class="admin-field">전술<select name="tactic">${options(tactics, team.tactic)}</select></label>
+        </div>
+        <label class="admin-field">전술 분석 메모<textarea name="tacticalNote" rows="3" maxlength="380">${esc(team.tacticalNote ?? "")}</textarea></label>
+        <div class="admin-tactics-actions">
+          <button class="btn quiet" type="button" data-action="admin-cancel-tactics">닫기</button>
+          <button class="btn primary" type="submit">전술 저장</button>
+        </div>
+      </fieldset>
+    </form>
+  </section>`;
+}
+
+function adminSignIn({ access, busy, googleConfigured }) {
+  if (!access?.pinAvailable) return `<form data-form="admin-auth" class="admin-auth">
+    <label class="admin-field">관리자 코드<input name="token" type="password" autocomplete="off" spellcheck="false" required></label>
+    <button type="submit" class="btn primary"${busy ? " disabled" : ""}>관리 시작</button></form>`;
+  if (!access.signedIn) return googleConfigured
+    ? '<p class="admin-note">관리자 Google 계정으로 로그인한 뒤 PIN을 입력하세요.</p><a class="btn primary" href="/api/auth/google/start?returnTo=%23admin">Google로 로그인</a>'
+    : '<p class="admin-note">Google 로그인을 연결하면 관리자 PIN을 사용할 수 있어요.</p>';
+  if (!access.owner && !access.canSetup) return '<p class="admin-note">이 Google 계정에는 관리자 권한이 없어요.</p>';
+  return `<form data-form="${access.owner ? "admin-pin" : "admin-pin-setup"}" class="admin-auth">
+    ${access.owner ? "" : '<p class="admin-note">처음 한 번은 Render 관리자 코드로 이 Google 계정을 연결하세요.</p><label class="admin-field">기존 Render 관리자 코드<input name="token" type="password" autocomplete="off" required></label>'}
+    <label class="admin-field">관리자 PIN<input name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off" required></label>
+    <button type="submit" class="btn primary"${busy ? " disabled" : ""}>${access.owner ? "관리 시작" : "관리자 계정 연결"}</button></form>`;
 }
 
 function footballFields(busy) {
@@ -81,6 +120,92 @@ function footballFields(busy) {
       <label class="admin-field">Football-Data.org 팀 ID<input type="number" name="footballTeamId" min="1" step="1" inputmode="numeric" placeholder="숫자 ID"></label>
       <button class="btn secondary" type="button" data-action="admin-football-draft"${busy ? " disabled" : ""}>명단 불러오기</button>
     </div>
+  </section>`;
+}
+
+const bulkPageSize = 20;
+
+export function adminBulkPage({ groups = [], query = "", page = 0 } = {}) {
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const matching = groups.filter(({ team }) => {
+    const text = `${team.name} ${team.league} ${team.season ?? ""}`.toLowerCase();
+    return words.every((word) => text.includes(word));
+  });
+  const pages = Math.max(1, Math.ceil(matching.length / bulkPageSize));
+  const current = Math.max(0, Math.min(page, pages - 1));
+  return { groups: matching.slice(current * bulkPageSize, (current + 1) * bulkPageSize), page: current, total: matching.length, pages };
+}
+
+function bulkSelection(bulk, groups) {
+  const selected = new Set(bulk.selectedIds);
+  const full = selected.size >= bulk.limit;
+  return { selected, full, canSelectPage: !full && groups.some(({ id, errors }) => !errors.length && !selected.has(id)) };
+}
+
+export function syncAdminBulkSelection(container, bulk) {
+  const section = container.querySelector(".admin-bulk-import");
+  if (!section) return;
+  const { selected, full, canSelectPage } = bulkSelection(bulk, adminBulkPage(bulk).groups);
+  for (const input of section.querySelectorAll('[data-control="admin-bulk-team"]')) {
+    input.checked = selected.has(input.value);
+    input.disabled = input.hasAttribute("data-bulk-invalid") || (full && !input.checked);
+  }
+  const count = section.querySelector("[data-bulk-count]");
+  if (count) count.textContent = `선택 ${selected.size}/${bulk.limit}팀`;
+  const selectPage = section.querySelector('[data-action="admin-bulk-select-all"]');
+  if (selectPage) selectPage.disabled = !canSelectPage;
+  for (const button of section.querySelectorAll('[data-action="admin-bulk-clear"], [data-action="admin-bulk-submit"]')) {
+    button.disabled = !selected.size;
+  }
+}
+
+function bulkTeamRow({ id, team, warnings = [], errors = [], registered }, { selected, full, opened, positions }) {
+  const checked = selected.has(id);
+  const invalid = errors.length > 0;
+  return `<li class="admin-bulk-team">
+    <label class="admin-bulk-team-choice"><input type="checkbox" data-control="admin-bulk-team" value="${esc(id)}"
+      ${checked ? "checked" : ""}${invalid ? " data-bulk-invalid" : ""}${invalid || (full && !checked) ? " disabled" : ""}>
+      <span><strong>${esc(team.name)}</strong><small>${esc(team.league)} · 선수 ${team.players.length}명</small></span>
+    </label>
+    ${invalid || warnings.length ? `<ul class="admin-bulk-notes">
+      ${errors.map((issue) => `<li class="admin-bulk-issue">${esc(issue)}</li>`).join("")}
+      ${warnings.map((issue) => `<li>${esc(issue)}</li>`).join("")}
+    </ul>` : ""}
+    ${team.players.length ? `<details class="admin-bulk-preview" data-bulk-team-id="${esc(id)}"${opened.has(id) ? " open" : ""}>
+      <summary>선수 명단 보기</summary>
+      <ul>${team.players.map((player, index) => `<li><span class="admin-bulk-shirt" aria-label="${player.shirtNumber ? `등번호 ${esc(player.shirtNumber)}번` : "등번호 자동 배정"}">${esc(player.shirtNumber ?? "자동")}</span>
+        <span>${esc(player.name)}</span>
+        <select data-control="admin-bulk-position" data-id="${esc(id)}" data-index="${index}"
+          aria-label="${esc(player.name)} 포지션"${registered ? " disabled" : ""}>${options(positions, player.position)}</select></li>`).join("")}</ul>
+    </details>` : ""}
+  </li>`;
+}
+
+function bulkRosterForm(bulk, busy) {
+  const { groups, page, total, pages } = adminBulkPage(bulk);
+  const { selected, full, canSelectPage } = bulkSelection(bulk, groups);
+  const opened = new Set(bulk.openIds);
+  const positions = Object.entries(POSITIONS).map(([code, name]) => [code, `${code} · ${name}`]);
+  return `<section class="panel admin-bulk-import" aria-labelledby="admin-bulk-title">
+    <div class="panel-title"><h2 id="admin-bulk-title">명단 일괄 불러오기</h2></div>
+    <fieldset class="admin-fieldset"${busy ? " disabled" : ""}>
+      <label class="admin-field">시즌 명단 CSV<input type="file" name="rosterCsv" accept=".csv,text/csv" data-control="admin-bulk-file" aria-describedby="admin-bulk-help"></label>
+      <p id="admin-bulk-help" class="admin-note">공용 팀 명단 CSV를 선택한 뒤 등록할 팀을 고르세요.</p>
+      ${bulk.fileName ? `<div class="admin-bulk-file-name">불러온 파일 <strong>${esc(bulk.fileName)}</strong></div>
+        ${bulk.groups.length ? `<label class="admin-field">팀·리그 검색<input type="search" data-control="admin-bulk-query" value="${esc(bulk.query)}" placeholder="예: Arsenal, Premier League" autocomplete="off" maxlength="120"></label>
+          <div class="admin-bulk-toolbar"><span class="admin-note" role="status">${total}팀 표시</span>
+            <div><button class="btn quiet" type="button" data-action="admin-bulk-select-all"${canSelectPage ? "" : " disabled"}>이 페이지 선택</button>
+              <button class="btn quiet" type="button" data-action="admin-bulk-clear"${selected.size ? "" : " disabled"}>선택 해제</button></div></div>
+          ${groups.length ? `<ul class="admin-bulk-groups" aria-label="불러온 팀 명단">${groups.map((group) => bulkTeamRow(group, { selected, full, opened, positions })).join("")}</ul>`
+            : '<p class="admin-note">검색 조건에 맞는 팀이 없어요.</p>'}
+          ${pages > 1 ? `<nav class="admin-bulk-pages" aria-label="명단 페이지 이동">
+            <button class="btn quiet" type="button" data-action="admin-bulk-prev-page"${page === 0 ? " disabled" : ""}>이전</button>
+            <span class="admin-note">${page + 1} / ${pages} 페이지</span>
+            <button class="btn quiet" type="button" data-action="admin-bulk-next-page"${page === pages - 1 ? " disabled" : ""}>다음</button></nav>` : ""}
+          <div class="admin-bulk-footer"><span class="admin-note" data-bulk-count role="status">선택 ${selected.size}/${bulk.limit}팀</span>
+            <button class="btn primary" type="button" data-action="admin-bulk-submit"${selected.size ? "" : " disabled"}>선택한 팀 등록</button></div>`
+          : '<p class="admin-note">이 파일에서 더 등록할 팀이 없어요.</p>'}` : ""}
+    </fieldset>
   </section>`;
 }
 
@@ -128,7 +253,7 @@ function savedSquads(savedTeams, activeTeamId, busy) {
   </section>`;
 }
 
-export function renderAdmin({ connected, authenticated, busy, error, success, footballAvailable, aiAvailable, review, draft, teams = [], savedTeams = [], activeTeamId }) {
+export function renderAdmin({ connected, authenticated, busy, error, success, footballAvailable, aiAvailable, review, draft, teams = [], savedTeams = [], activeTeamId, bulk, access, editingTacticsId, googleConfigured }) {
   const actions = authenticated
     ? '<a class="btn secondary" href="#squad">스쿼드에서 팀 만들기</a><button class="btn quiet" type="button" data-action="admin-logout">관리 종료</button>'
     : "";
@@ -143,14 +268,12 @@ export function renderAdmin({ connected, authenticated, busy, error, success, fo
   if (!authenticated) {
     return `${header}<section class="panel admin-access">
       <div class="panel-title"><h2>관리자 확인</h2></div>
-      ${message}<form data-form="admin-auth" class="admin-auth">
-        <label class="admin-field">관리자 코드<input name="token" type="password" autocomplete="off" spellcheck="false" required></label>
-        <button type="submit" class="btn primary"${busy ? " disabled" : ""}>${busy ? "확인 중…" : "관리 시작"}</button>
-      </form>
+      ${message}${adminSignIn({ access, busy, googleConfigured })}
     </section>`;
   }
+  const editingTeam = teams.find(({ id }) => id === editingTacticsId);
   return `${header}${message}<div class="admin-layout">
-    <div class="admin-editor">${savedTeams.length ? savedSquads(savedTeams, activeTeamId, busy) : ""}${footballAvailable ? footballFields(busy) : ""}
+    <div class="admin-editor">${editingTeam ? tacticsForm(editingTeam, busy) : ""}${bulk ? bulkRosterForm(bulk, busy) : ""}${savedTeams.length ? savedSquads(savedTeams, activeTeamId, busy) : ""}${footballAvailable ? footballFields(busy) : ""}
       ${teamForm(draft ?? blankAdminDraft(), { busy, aiAvailable, review })}</div>
     ${registeredTeams(teams)}
   </div>`;

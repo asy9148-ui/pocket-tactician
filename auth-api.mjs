@@ -8,7 +8,7 @@ const callbackPath = "/api/auth/google/callback";
 const flowAge = 10 * 60;
 const sessionAge = 30 * 24 * 60 * 60;
 const tokenFormat = /^[A-Za-z0-9_-]{43}$/;
-const returnPages = new Set(["home", "squad", "simulation", "report", "data"]);
+const returnPages = new Set(["home", "squad", "simulation", "report", "data", "admin"]);
 const methods = new Map([
   ["/api/auth/me", "GET"], ["/api/auth/google/start", "GET"],
   [callbackPath, "GET"], ["/api/auth/logout", "POST"],
@@ -89,9 +89,16 @@ export function createAuthApi({ accounts, appOrigin, googleClientId, googleClien
   const redirectUri = `${origin}${callbackPath}`;
   const cookie = (name, value, age) => `${name}=${value}; Max-Age=${age}; Path=/; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`;
 
-  async function userFor(request) {
+  async function sessionFor(request) {
     const token = origin && readCookie(request, sessionCookie);
-    return token ? accounts.findSession(hashToken(token), Date.now()) : null;
+    if (!token) return null;
+    const sessionHash = hashToken(token);
+    const user = await accounts.findSession(sessionHash, Date.now());
+    return user ? { user, sessionHash } : null;
+  }
+
+  async function userFor(request) {
+    return (await sessionFor(request))?.user ?? null;
   }
 
   async function start(request, response) {
@@ -195,5 +202,5 @@ export function createAuthApi({ accounts, appOrigin, googleClientId, googleClien
     return true;
   }
 
-  return { handle, userFor, configured };
+  return { handle, userFor, sessionFor, configured };
 }

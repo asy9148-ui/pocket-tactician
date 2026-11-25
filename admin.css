@@ -39,6 +39,45 @@
 .admin-provider-row { align-items: end; display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr) auto; }
 .admin-meta-grid input[type="color"] { cursor: pointer; padding: 5px; }
 
+.admin-bulk-import { min-width: 0; }
+.admin-bulk-import .admin-fieldset { gap: 10px; }
+.admin-bulk-import .admin-message { margin: 0; }
+.admin-bulk-file-name { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.admin-bulk-file-name strong { color: var(--text); }
+.admin-bulk-toolbar, .admin-bulk-footer, .admin-bulk-pages {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.admin-bulk-toolbar, .admin-bulk-footer { justify-content: space-between; }
+.admin-bulk-toolbar > div { display: flex; flex-wrap: wrap; gap: 5px; }
+.admin-bulk-pages { justify-content: center; }
+.admin-bulk-toolbar .btn, .admin-bulk-pages .btn { min-height: 32px; padding: 5px 8px; }
+.admin-bulk-groups, .admin-bulk-preview ul { display: grid; gap: 7px; list-style: none; margin: 0; padding: 0; }
+.admin-bulk-groups { max-height: 440px; overflow: auto; padding: 2px 4px 2px 2px; }
+.admin-bulk-team { border: 1px solid var(--line-soft); border-radius: 8px; min-width: 0; padding: 8px 10px; }
+.admin-bulk-team-choice { align-items: flex-start; display: flex; gap: 8px; min-height: 28px; }
+.admin-bulk-team-choice input { flex: 0 0 auto; height: 17px; margin: 2px 0 0; width: 17px; }
+.admin-bulk-team-choice strong, .admin-bulk-team-choice small { display: block; overflow-wrap: anywhere; }
+.admin-bulk-team-choice strong { color: var(--text); font-size: 13px; }
+.admin-bulk-team-choice small { color: var(--muted); font-size: 11px; margin-top: 3px; }
+.admin-bulk-notes { color: var(--muted); font-size: 12px; line-height: 1.45; margin: 4px 0 0; padding-inline-start: 17px; }
+.admin-bulk-issue { color: #ffccb9; }
+.admin-bulk-preview summary { color: var(--accent); cursor: pointer; font-size: 12px; padding: 6px 0; width: fit-content; }
+.admin-bulk-preview summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.admin-bulk-preview ul { margin-top: 3px; }
+.admin-bulk-preview li {
+  align-items: center;
+  display: grid;
+  font-size: 12px;
+  gap: 7px;
+  grid-template-columns: 2rem minmax(0, 1fr) minmax(90px, .8fr);
+  overflow-wrap: anywhere;
+}
+.admin-bulk-shirt { color: var(--muted); font-variant-numeric: tabular-nums; }
+.admin-bulk-preview select { font-size: 12px; min-height: 34px; padding: 3px 5px; }
+
 .admin-player-list {
   display: grid;
   gap: 8px;
@@ -103,3 +142,7 @@
   .admin-player-head { grid-template-columns: minmax(0, 1fr) auto; }
   .admin-player-head > :first-child { grid-column: 1 / -1; }
 }
+.admin-tactics-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.admin-tactics-sources { padding-inline-start: 20px; margin-block: 0 14px; font-size: 12px; }
+.admin-teams li > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.admin-teams li > button { flex-shrink: 0; }

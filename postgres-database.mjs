@@ -7,6 +7,12 @@ const schema = `
     google_subject text NOT NULL UNIQUE,
     name text NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS pocket_tactician.catalog_owner (
+    singleton integer PRIMARY KEY CHECK (singleton = 1),
+    user_id uuid NOT NULL REFERENCES pocket_tactician.users(id),
+    pin_salt text NOT NULL,
+    pin_hash text NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS pocket_tactician.public_teams (
     id text PRIMARY KEY,
     sequence bigint GENERATED ALWAYS AS IDENTITY UNIQUE,
@@ -105,6 +111,54 @@ export async function openPostgresDatabase({ connectionString, pool: injectedPoo
       async add(team) {
         await pool.query("INSERT INTO pocket_tactician.public_teams (id, payload) VALUES ($1, $2::jsonb)",
           [team.id, JSON.stringify(team)]);
+      },
+      async addMany(teams) {
+        try {
+          // Use a consistent key order so overlapping imports acquire unique-index locks in the same order.
+          await pool.query(`INSERT INTO pocket_tactician.public_teams (id, payload)
+            SELECT value ->> 'id', value FROM jsonb_array_elements($1::jsonb)
+            ORDER BY value ->> 'id'`, [JSON.stringify(teams)]);
+          return true;
+        } catch (error) {
+          if (error.code === "23505" && error.constraint === "public_teams_pkey") return false;
+          throw error;
+        }
+      },
+      async updateTactics(changes) {
+        const client = await pool.connect();
+        try {
+          await client.query("BEGIN");
+          const ids = changes.map(({ id }) => id);
+          const { rows } = await client.query(`SELECT id FROM pocket_tactician.public_teams
+            WHERE id = ANY($1::text[]) ORDER BY id FOR UPDATE`, [ids]);
+          if (rows.length !== ids.length) {
+            await client.query("ROLLBACK");
+            return null;
+          }
+          const updated = await client.query(`UPDATE pocket_tactician.public_teams AS team
+            SET payload = team.payload || changes.value
+            FROM jsonb_array_elements($1::jsonb) AS changes(value)
+            WHERE team.id = changes.value ->> 'id' RETURNING team.id, team.payload`, [JSON.stringify(changes)]);
+          const byId = new Map(updated.rows.map(({ id, payload }) => [id, payload]));
+          await client.query("COMMIT");
+          return ids.map((id) => byId.get(id));
+        } catch (error) {
+          await client.query("ROLLBACK").catch(() => {});
+          throw error;
+        } finally {
+          client.release();
+        }
+      },
+    },
+    catalogOwner: {
+      read() {
+        return row(`SELECT user_id AS "userId", pin_salt AS salt, pin_hash AS hash
+          FROM pocket_tactician.catalog_owner WHERE singleton = 1`);
+      },
+      async bind({ userId, salt, hash }) {
+        const saved = await row(`INSERT INTO pocket_tactician.catalog_owner VALUES (1, $1, $2, $3)
+          ON CONFLICT (singleton) DO NOTHING RETURNING singleton`, [userId, salt, hash]);
+        return Boolean(saved);
       },
     },
     matches: {

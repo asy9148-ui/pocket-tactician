@@ -46,6 +46,12 @@
   min-width: 0;
   width: calc(100% - var(--scene-inset) * 2);
 }
+.match-ends { display: grid; gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0; padding: 0 2px; }
+.match-ends > div:last-child { text-align: right; }
+.match-ends dt { color: var(--muted); font-size: 11px; }
+.match-ends dd { font-size: 13px; font-weight: 750; margin: 3px 0 0; overflow-wrap: anywhere; }
+.match-ends [data-side="home"] dd { color: var(--match-home); }
+.match-ends [data-side="away"] dd { color: var(--match-away); }
 .match-pitch {
   --scene-travel: 1.45s;
   --marker-width: clamp(15px, 2.5vw, 21px);

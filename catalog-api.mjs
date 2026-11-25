@@ -1,12 +1,21 @@
-import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { promisify } from "node:util";
 import { FORMATIONS, POSITIONS, TACTICS } from "./squads.mjs";
 import { getPlayerSkills } from "./player-profiles.mjs";
 
 const MAX_PLAYERS = 40;
+const MAX_BULK_TEAMS = 40;
 const MAX_BODY_BYTES = 64 * 1024;
+const MAX_BULK_BODY_BYTES = 1024 * 1024;
+const PIN_GRANT_LIFETIME = 30 * 60 * 1000;
+const PIN_RETRY_WINDOW = 15 * 60 * 1000;
+const MAX_PIN_ATTEMPTS = 5;
+const MAX_PIN_GRANTS = 20;
+const derivePinHash = promisify(scrypt);
 const DEFAULT_COLOR = "#b9ef82";
+const rosterDatasetUrl = "https://github.com/florentfougeres/OpenFootballBase-Data";
 const providerPositions = new Map([
   ["goalkeeper", "GK"], ["defence", "CB"], ["defense", "CB"], ["defender", "CB"], ["centre-back", "CB"], ["center-back", "CB"],
   ["left-back", "LB"], ["right-back", "RB"], ["midfield", "CM"], ["midfielder", "CM"],
@@ -91,6 +100,117 @@ function parseTeamDraft(value) {
   return { name, short, league, formation, tactic, color, players };
 }
 
+function assignTeamId(draft, id) {
+  const players = draft.players.map((player, index) => ({ ...player, id: `${id}-${index + 1}` }));
+  return { ...draft, id, players };
+}
+
+function rosterSourceUrl(value, provider) {
+  if (provider === "OpenFootballBase" && (value === undefined || value === null || value === "")) return rosterDatasetUrl;
+  if (typeof value !== "string" || value.length > 600) throw new ApiError(400, "명단 출처 주소를 확인해 주세요.");
+  if (provider === "OpenFootballBase" && value === rosterDatasetUrl) return value;
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new ApiError(400, "명단 출처 주소를 확인해 주세요.");
+  }
+  if (url.protocol !== "https:" || !/^[a-z]{2,3}(?:-[a-z0-9]{2,8})?\.wikipedia\.org$/i.test(url.hostname)
+      || url.port || url.username || url.password || url.hash
+      || url.pathname !== "/w/index.php" || !/^\?oldid=[1-9]\d{0,19}$/.test(url.search)) {
+    throw new ApiError(400, "명단 출처에는 위키백과 문서의 이전 판 주소를 사용해 주세요.");
+  }
+  return url.href;
+}
+
+function parseBulkTeamDrafts(teams) {
+  if (!Array.isArray(teams) || teams.length < 1 || teams.length > MAX_BULK_TEAMS) {
+    throw new ApiError(400, `한 번에 1팀부터 ${MAX_BULK_TEAMS}팀까지 등록할 수 있어요.`);
+  }
+  const ids = new Set();
+  return teams.map((value, index) => {
+    const draft = parseTeamDraft(value);
+    const season = value.season;
+    if (typeof season !== "string" || !/^20\d{2}(?:\/\d{2})?$/.test(season)) {
+      throw new ApiError(400, `${index + 1}번 팀의 시즌을 확인해 주세요.`);
+    }
+    const provider = value.sourceProvider ?? "OpenFootballBase";
+    if (!["OpenFootballBase", "Wikipedia"].includes(provider)) {
+      throw new ApiError(400, `${index + 1}번 팀의 명단 출처를 확인해 주세요.`);
+    }
+    // A stable ID makes retries and concurrent writes respect the catalog's primary key.
+    const canonicalName = draft.name.normalize("NFKC").replace(/\s+/g, " ").toLowerCase();
+    const key = createHash("sha256").update(JSON.stringify([season, canonicalName])).digest("hex").slice(0, 32);
+    const id = `managed-${key}`;
+    if (ids.has(id)) throw new ApiError(409, `${draft.name} 팀의 같은 시즌 명단이 중복 선택됐어요.`);
+    ids.add(id);
+    const rosterSource = { provider, license: "CC BY-SA 4.0", season, sourceUrl: rosterSourceUrl(value.sourceUrl, provider) };
+    return assignTeamId({ ...draft, rosterSource }, id);
+  });
+}
+
+function tacticsDate(value) {
+  if (typeof value !== "string" || !/^20\d{2}-\d{2}-\d{2}$/.test(value)
+      || !Number.isFinite(Date.parse(value)) || new Date(value).toISOString().slice(0, 10) !== value) {
+    throw new ApiError(400, "전술 근거 날짜를 YYYY-MM-DD 형식으로 입력해 주세요.");
+  }
+  return value;
+}
+
+function tacticsEvidence(value = []) {
+  if (!Array.isArray(value) || value.length > 8) throw new ApiError(400, "전술 근거는 항목별로 최대 8개까지 등록할 수 있어요.");
+  return value.map((evidence) => {
+    const label = requireText(evidence?.label, "출처 설명", 120);
+    let url;
+    try {
+      if (typeof evidence.url !== "string" || evidence.url.length > 600) throw new Error("Invalid URL");
+      url = new URL(evidence.url);
+      if (url.protocol !== "https:" || url.username || url.password) throw new Error("Invalid URL");
+    } catch {
+      throw new ApiError(400, "전술 출처에는 https 주소를 사용해 주세요.");
+    }
+    return { date: tacticsDate(evidence.date), url: url.href, label };
+  });
+}
+
+function parseTacticsChanges(teams) {
+  if (!Array.isArray(teams) || teams.length < 1 || teams.length > MAX_BULK_TEAMS) {
+    throw new ApiError(400, `한 번에 1팀부터 ${MAX_BULK_TEAMS}팀까지 전술을 수정할 수 있어요.`);
+  }
+  const ids = new Set();
+  return teams.map((value) => {
+    const { id, formation, tactic, tacticalNote, tacticsSource } = value ?? {};
+    if (typeof id !== "string" || !/^managed-[\da-f-]{32,36}$/.test(id) || ids.has(id)) {
+      throw new ApiError(400, "등록된 공용 팀을 한 번씩 선택해 주세요.");
+    }
+    ids.add(id);
+    if (typeof formation !== "string" || !Object.hasOwn(FORMATIONS, formation)) {
+      throw new ApiError(400, "지원되는 포메이션을 선택해 주세요.");
+    }
+    if (typeof tactic !== "string" || !Object.hasOwn(TACTICS, tactic)) {
+      throw new ApiError(400, "지원되는 전술을 선택해 주세요.");
+    }
+    const change = { id, formation, tactic };
+    if (tacticalNote !== undefined) {
+      if (typeof tacticalNote !== "string" || Array.from(tacticalNote).length > 380 || /[\x00-\x09\x0b\x0c\x0e-\x1f\x7f]/.test(tacticalNote)) {
+        throw new ApiError(400, "전술 메모는 380자 이내로 입력해 주세요.");
+      }
+      change.tacticalNote = tacticalNote.trim();
+    }
+    if (tacticsSource !== undefined) {
+      if (tacticsSource !== null && (typeof tacticsSource !== "object" || Array.isArray(tacticsSource))) {
+        throw new ApiError(400, "전술 출처를 확인해 주세요.");
+      }
+      change.tacticsSource = tacticsSource === null ? null : {
+        ...(tacticsSource.lastMatchDate ? { lastMatchDate: tacticsDate(tacticsSource.lastMatchDate) } : {}),
+        formation: tacticsEvidence(tacticsSource.formation),
+        style: tacticsEvidence(tacticsSource.style),
+      };
+    }
+    return change;
+  });
+}
+
 export function sendJson(response, status, data, head = false) {
   const body = JSON.stringify(data);
   response.writeHead(status, {
@@ -138,18 +258,20 @@ function tokenDigest(token) {
   return createHash("sha256").update(token).digest();
 }
 
-function authorize(request, adminHashes, appOrigin) {
+function requestAppOrigin(request, appOrigin) {
+  return appOrigin || `${request.socket?.encrypted ? "https" : "http"}://${request.headers.host}`;
+}
+
+function authorizeOrigin(request, appOrigin, requireOrigin = false) {
   const origin = request.headers.origin;
-  const requestOrigin = appOrigin || `${request.socket?.encrypted ? "https" : "http"}://${request.headers.host}`;
-  if (request.headers["sec-fetch-site"] === "cross-site" || (origin && origin !== requestOrigin)) {
+  if (request.headers["sec-fetch-site"] === "cross-site" || ((requireOrigin || origin) && origin !== requestAppOrigin(request, appOrigin))) {
     throw new ApiError(403, "같은 사이트에서 보낸 관리자 요청만 사용할 수 있어요.");
   }
-  if (!adminHashes.length) throw new ApiError(503, "서버에 관리자 인증이 설정되어 있지 않아요.");
+}
+
+function bearerToken(request) {
   const [, token] = /^Bearer ([\x21-\x7e]{1,512})$/i.exec(request.headers.authorization ?? "") ?? [];
-  const digest = token && tokenDigest(token);
-  if (!digest || !adminHashes.some((hash) => timingSafeEqual(digest, hash))) {
-    throw new ApiError(401, "관리자 코드가 올바르지 않아요.");
-  }
+  return token;
 }
 
 function authorizeLocalClaim(request) {
@@ -177,24 +299,46 @@ function createStore(catalogPath) {
       throw error;
     }
   }
-  function add(team) {
+  function writeTeams(adjust) {
     const pending = writeTurn.then(async () => {
       const teams = await read();
+      const mutation = adjust(teams);
+      if (!mutation) return null;
       const folder = dirname(catalogPath);
       const temporaryPath = `${catalogPath}.${randomUUID()}.tmp`;
       await mkdir(folder, { recursive: true });
       try {
-        await writeFile(temporaryPath, JSON.stringify({ version: 1, teams: [...teams, team] }, null, 2), { flag: "wx", mode: 0o600 });
+        await writeFile(temporaryPath, JSON.stringify({ version: 1, teams: mutation.next }, null, 2), { flag: "wx", mode: 0o600 });
         await rename(temporaryPath, catalogPath);
       } catch (error) {
         await unlink(temporaryPath).catch(() => {});
         throw error;
       }
+      return mutation.result;
     });
     writeTurn = pending.catch(() => {});
     return pending;
   }
-  return { read, add };
+  async function addMany(addedTeams) {
+    return Boolean(await writeTeams((teams) => {
+      const ids = new Set(teams.map(({ id }) => id));
+      for (const { id } of addedTeams) {
+        if (ids.has(id)) return null;
+        ids.add(id);
+      }
+      return { next: [...teams, ...addedTeams], result: addedTeams };
+    }));
+  }
+  function updateTactics(changes) {
+    return writeTeams((teams) => {
+      const byId = new Map(teams.map((team) => [team.id, team]));
+      if (changes.some(({ id }) => !byId.has(id))) return null;
+      const result = changes.map((change) => ({ ...byId.get(change.id), ...change }));
+      const updated = new Map(result.map((team) => [team.id, team]));
+      return { next: teams.map((team) => updated.get(team.id) ?? team), result };
+    });
+  }
+  return { read, add: (team) => addMany([team]), addMany, updateTactics };
 }
 
 async function readProvider(fetchImpl, url, request, message) {
@@ -268,17 +412,99 @@ async function aiReview(fetchImpl, apiKey, model, draft) {
 
 const adminRoutes = new Map([
   ["/api/admin/claim", "POST"],
+  ["/api/admin/access", "GET"],
+  ["/api/admin/pin/setup", "POST"],
+  ["/api/admin/pin", "POST"],
   ["/api/admin/status", "GET"],
   ["/api/admin/teams", "POST"],
+  ["/api/admin/teams/bulk", "POST"],
+  ["/api/admin/teams/tactics", "POST"],
   ["/api/admin/football-draft", "POST"],
   ["/api/admin/ai-review", "POST"],
 ]);
 
+function createAdminPin({ catalogOwner, adminSessionFor, adminHash }) {
+  const enabled = Boolean(catalogOwner && adminSessionFor && adminHash);
+  const grants = new Map();
+  let pinAttempts = 0;
+  let retryAt = 0;
+
+  async function access(request) {
+    const session = enabled ? await adminSessionFor(request) : null;
+    const owner = session ? await catalogOwner.read() : null;
+    return { pinAvailable: enabled, signedIn: Boolean(session), owner: Boolean(session && owner?.userId === session.user.id),
+      canSetup: Boolean(session && !owner) };
+  }
+
+  function grantFor(session) {
+    const now = Date.now();
+    for (const [digest, grant] of grants) {
+      if (grant.expires <= now || grant.sessionHash === session.sessionHash) grants.delete(digest);
+    }
+    if (grants.size >= MAX_PIN_GRANTS) grants.delete(grants.keys().next().value);
+    const token = randomBytes(32).toString("base64url");
+    grants.set(tokenDigest(token).toString("hex"), {
+      userId: session.user.id, sessionHash: session.sessionHash, expires: now + PIN_GRANT_LIFETIME,
+    });
+    return token;
+  }
+
+  async function unlock(request, setup, data) {
+    if (!enabled) throw new ApiError(503, "서버에 관리자 PIN이 설정되어 있지 않아요.");
+    const session = await adminSessionFor(request);
+    if (!session) throw new ApiError(401, "Google로 로그인한 뒤 관리자 PIN을 입력해 주세요.");
+    const { pin, token } = data ?? {};
+    if (typeof pin !== "string" || !/^\d{4}$/.test(pin)) throw new ApiError(400, "관리자 PIN은 숫자 4자리로 입력해 주세요.");
+
+    if (setup) {
+      if (typeof token !== "string" || !/^[\x21-\x7e]{24,512}$/.test(token)
+          || !timingSafeEqual(tokenDigest(token), adminHash)) {
+        throw new ApiError(401, "기존 관리자 코드가 올바르지 않아요.");
+      }
+      if (await catalogOwner.read()) throw new ApiError(409, "이미 관리자 Google 계정을 등록했어요.");
+      const salt = randomBytes(16).toString("hex");
+      const hash = (await derivePinHash(pin, salt, 32)).toString("hex");
+      if (!await catalogOwner.bind({ userId: session.user.id, salt, hash })) {
+        throw new ApiError(409, "이미 관리자 Google 계정을 등록했어요.");
+      }
+      return grantFor(session);
+    }
+
+    const owner = await catalogOwner.read();
+    if (owner?.userId !== session.user.id) throw new ApiError(403, "등록한 관리자 Google 계정으로 로그인해 주세요.");
+    const now = Date.now();
+    if (now >= retryAt) {
+      pinAttempts = 0;
+      retryAt = now + PIN_RETRY_WINDOW;
+    }
+    if (pinAttempts >= MAX_PIN_ATTEMPTS) throw new ApiError(429, "PIN 입력 시도가 너무 많아요. 잠시 뒤에 다시 시도해 주세요.");
+    pinAttempts += 1;
+    if (!timingSafeEqual(await derivePinHash(pin, owner.salt, 32), Buffer.from(owner.hash, "hex"))) {
+      throw new ApiError(401, "관리자 PIN이 올바르지 않아요.");
+    }
+    pinAttempts = 0;
+    retryAt = 0;
+    return grantFor(session);
+  }
+
+  async function accepts(request, digest) {
+    const grant = grants.get(digest.toString("hex"));
+    if (!grant || grant.expires <= Date.now()) return false;
+    const session = await adminSessionFor(request);
+    return session?.user.id === grant.userId && session.sessionHash === grant.sessionHash;
+  }
+
+  return { access, unlock, accepts };
+}
+
 export function createCatalogApi({
-  catalogPath, store = createStore(catalogPath), adminToken = "", appOrigin = "", footballKey = "", aiKey = "", aiModel = "", localLaunch, fetchImpl = globalThis.fetch,
+  catalogPath, store = createStore(catalogPath), adminToken = "", catalogOwner, adminSessionFor,
+  appOrigin = "", footballKey = "", aiKey = "", aiModel = "", localLaunch, fetchImpl = globalThis.fetch,
 }) {
   const { ticket, token: launchToken, expiresAt } = localLaunch ?? {};
   const adminHashes = [...new Set([adminToken, launchToken].filter(Boolean))].map(tokenDigest);
+  const pin = createAdminPin({ catalogOwner, adminSessionFor,
+    adminHash: /^[\x21-\x7e]{24,512}$/.test(adminToken) ? tokenDigest(adminToken) : null });
   let launchHash = ticket ? tokenDigest(ticket) : null;
   const model = /^gemini-[a-z0-9.-]{1,80}$/i.test(aiModel) ? aiModel : "";
   const capabilities = { footballAvailable: Boolean(footballKey), aiAvailable: Boolean(aiKey && model) };
@@ -311,21 +537,49 @@ export function createCatalogApi({
         sendJson(response, 200, { token: launchToken, ...capabilities });
         return true;
       }
-      authorize(request, adminHashes, appOrigin);
+      authorizeOrigin(request, appOrigin);
+      if (path === "/api/admin/access") {
+        sendJson(response, 200, await pin.access(request));
+        return true;
+      }
+      if (path === "/api/admin/pin/setup" || path === "/api/admin/pin") {
+        authorizeOrigin(request, appOrigin, true);
+        const token = await pin.unlock(request, path === "/api/admin/pin/setup", await readJson(request, 4096));
+        sendJson(response, 200, { token, ...capabilities });
+        return true;
+      }
+      if (!adminHashes.length) throw new ApiError(503, "서버에 관리자 인증이 설정되어 있지 않아요.");
+      const token = bearerToken(request);
+      const digest = token && tokenDigest(token);
+      const strongCode = digest && adminHashes.some((hash) => timingSafeEqual(digest, hash));
+      if (!strongCode && (!digest || !await pin.accepts(request, digest))) {
+        throw new ApiError(401, "관리자 코드 또는 세션을 확인해 주세요.");
+      }
+      if (method !== "GET" && !strongCode) {
+        authorizeOrigin(request, appOrigin, true);
+      }
       if (path === "/api/admin/status") {
         sendJson(response, 200, capabilities);
         return true;
       }
-      const data = await readJson(request);
+      const data = await readJson(request, path === "/api/admin/teams/bulk" ? MAX_BULK_BODY_BYTES : MAX_BODY_BYTES);
       if (path === "/api/admin/football-draft") {
         sendJson(response, 200, { draft: await footballDraft(fetchImpl, footballKey, data?.teamId) });
       } else if (path === "/api/admin/ai-review") {
         sendJson(response, 200, { review: await aiReview(fetchImpl, aiKey, model, parseTeamDraft(data?.draft)) });
+      } else if (path === "/api/admin/teams/bulk") {
+        const teams = parseBulkTeamDrafts(data?.teams);
+        if (!await store.addMany(teams)) {
+          throw new ApiError(409, "이미 등록한 시즌 명단이 있어요. 해당 팀을 선택에서 빼고 다시 시도해 주세요.");
+        }
+        sendJson(response, 201, { teams });
+      } else if (path === "/api/admin/teams/tactics") {
+        const changes = parseTacticsChanges(data?.teams);
+        const teams = await store.updateTactics(changes);
+        if (!teams) throw new ApiError(404, "목록에서 팀을 찾을 수 없어요. 공용 팀 목록을 새로 불러와 주세요.");
+        sendJson(response, 200, { teams });
       } else {
-        const draft = parseTeamDraft(data);
-        const id = `managed-${randomUUID()}`;
-        const players = draft.players.map((player, index) => ({ ...player, id: `${id}-${index + 1}` }));
-        const team = { ...draft, id, players };
+        const team = assignTeamId(parseTeamDraft(data), `managed-${randomUUID()}`);
         await store.add(team);
         sendJson(response, 201, { team });
       }

@@ -40,24 +40,25 @@ export function renderHome(state) {
   const { squad, reports } = state;
   const opponent = opponentFor(state);
   const tactic = TACTICS[squad.tactic];
-  const canPlay = lineupCount(squad) === 11;
+  const assigned = lineupCount(squad);
   const editable = canEditSquad(squad);
-  const squadAction = editable ? "스쿼드 편집" : "스쿼드 보기";
+  const squadAction = !editable ? "스쿼드 보기" : assigned < 11 ? "스쿼드 구성" : "스쿼드 편집";
 
   return `<section class="hero" aria-labelledby="home-title">
     <div class="hero-content">
       <span class="hero-label"><span class="status-dot" aria-hidden="true"></span> 다음 상대 · ${escapeHtml(opponent.name)}</span>
       <h1 id="home-title" class="hero-title">나만의 전술을<br>경기에서 검증하세요</h1>
       <p class="hero-description">라인업과 교체 전략을 짜고, 상대 클럽과 어떤 경기가 펼쳐질지 확인하세요.</p>
-      <div class="hero-actions">${canPlay
-        ? `<a class="btn primary" href="#simulation">시뮬레이션 시작 <span aria-hidden="true">→</span></a><a class="btn secondary" href="#squad">${squadAction}</a>`
-        : `<a class="btn primary" href="#squad">${editable ? "스쿼드 구성" : squadAction} <span aria-hidden="true">→</span></a><a class="btn secondary" href="#simulation">매치업 보기</a>`}</div>
+      <div class="hero-actions">
+        <a class="btn primary" href="#squad">${squadAction} <span aria-hidden="true">→</span></a>
+        <a class="btn secondary" href="#simulation">시뮬레이션 설정</a>
+      </div>
     </div>
   </section>
   <div class="dashboard-grid">
     <section class="panel" aria-labelledby="lineup-title">
       <div class="panel-title"><h2 id="lineup-title">선택한 스쿼드</h2><a href="#squad" class="text-link">${editable ? "라인업 편집" : "라인업 보기"} <span aria-hidden="true">→</span></a></div>
-      <div class="lineup-summary">${crest(squadIdentity(squad))}<div class="team-text"><strong>${escapeHtml(squad.name)}</strong><small>${escapeHtml(squad.formation)} · 선발 ${lineupCount(squad)}/11명</small></div></div>
+      <div class="lineup-summary">${crest(squadIdentity(squad))}<div class="team-text"><strong>${escapeHtml(squad.name)}</strong><small>${escapeHtml(squad.formation)} · 선발 ${assigned}/11명</small></div></div>
       ${pitch(squad, { preview: true })}
     </section>
     <div class="overview-stack">
@@ -81,6 +82,17 @@ function matchupTeam(team, squad, label) {
     ${crest(team)}
     <div class="team-text"><small>${label}</small><strong>${escapeHtml(squad.name)}</strong><span>${escapeHtml(squad.formation)} · ${summary}</span></div>
   </div>`;
+}
+
+function opponentTactics(team) {
+  const evidence = [...(team.tacticsSource?.formation ?? []), ...(team.tacticsSource?.style ?? [])];
+  if (!team.tacticalNote && !evidence.length) return "";
+  const links = [...new Map(evidence.map((item) => [item.url, item])).values()];
+  return `<details class="opponent-tactics">
+    <summary>상대 전술 · ${escapeHtml(team.formation)} · ${escapeHtml(TACTICS[team.tactic]?.name)}</summary>
+    ${team.tacticalNote ? `<p>${escapeHtml(team.tacticalNote)}</p>` : ""}
+    ${links.length ? `<ul class="data-sources">${links.map(({ date, url, label }) => `<li><a class="text-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(date)} · ${escapeHtml(label)}</a></li>`).join("")}</ul>` : ""}
+  </details>`;
 }
 
 function opponentCards(teams, activeId) {
@@ -150,11 +162,12 @@ export function renderSimulation(state) {
   const assigned = lineupCount(squad);
   const needsPlayers = assigned < 11;
 
-  return `${pageHead("매치업 설정", "상대 클럽과 교체 전략을 선택하세요.", `<a class="btn secondary" href="#squad">${editable ? "스쿼드 편집" : "스쿼드 보기"}</a>`)}
+  return `${pageHead("매치업 설정", "상대 클럽과 교체 전략을 선택하세요.")}
   <div class="setup-grid">
     <section class="panel matchup-card" aria-labelledby="matchup-title">
-      <div class="panel-title"><h2 id="matchup-title">매치업 프리뷰</h2></div>
+      <div class="panel-title"><h2 id="matchup-title">매치업 프리뷰</h2><a class="btn secondary" href="#squad">내 팀 바꾸기</a></div>
       <div class="matchup-teams">${matchupTeam(squadIdentity(squad), squad, "내 스쿼드")}<span class="matchup-score" aria-hidden="true">VS</span>${matchupTeam(opponent, awaySquad, "상대팀")}</div>
+      ${opponentTactics(opponent)}
       <h3 id="opponent-title">상대 클럽</h3>
       <div class="opponent-list" role="group" aria-labelledby="opponent-title">${opponentCards(getTeamCatalog(), opponent.id)}</div>
     </section>
@@ -181,29 +194,36 @@ export function renderSimulation(state) {
   </div>`;
 }
 
-export function renderData({ reports, teams, accountName, accountError, accountConflict, accountWorkspaceReady, canGoogleSignIn, serverMode }) {
+export function renderData({ reports, accountName, accountError, accountConflict, accountWorkspaceReady, canGoogleSignIn, serverMode }) {
   const clubs = getTeamCatalog();
   const rosterCount = clubs.reduce((sum, team) => sum + team.players.length, 0);
-  const trainingCount = teams.reduce((sum, team) => sum + team.training.length, 0);
+  const importedClubs = clubs.filter(({ rosterSource }) => ["OpenFootballBase", "Wikipedia"].includes(rosterSource?.provider));
+  const hasOpenFootballBase = importedClubs.some(({ rosterSource }) => rosterSource.provider === "OpenFootballBase");
   const rosterSources = [
     [TEAMS[0].source, "프리미어리그 2024–25 선수 등록 명단"],
     [TEAMS.at(-1).source, "FC 바르셀로나 2024–25 선수 기록"],
   ];
 
-  const accountHelp = accountName ? "완료한 경기, 개인 스쿼드, 훈련과 교체 계획이 계정에 저장돼요. 다른 기기에서도 같은 계정으로 이어서 사용할 수 있어요."
+  const accountHelp = accountName ? "완료한 경기, 개인 스쿼드와 교체 계획이 계정에 저장돼요. 다른 기기에서도 같은 계정으로 이어서 사용할 수 있어요."
     : "게스트 기록은 이 탭에서만 유지돼요. 탭을 닫거나 새로고침하면 초기화돼요.";
   return `${pageHead("데이터 및 저장", "공용 명단 출처와 내 경기 저장 방식을 확인하세요.", '<a href="#admin" class="btn secondary">관리자 · 공용 팀 관리</a>')}
   <div class="data-grid">
     <section class="panel data-stat"><h2>공용 클럽</h2><strong>${clubs.length}</strong></section>
     <section class="panel data-stat"><h2>공용 선수</h2><strong>${rosterCount}</strong></section>
     <section class="panel data-stat"><h2>경기 기록</h2><strong>${reports.length}</strong></section>
-    <section class="panel data-stat"><h2>훈련 기록</h2><strong>${trainingCount}</strong></section>
   </div>
   <div class="setup-grid">
     <section class="panel" aria-labelledby="data-source-title">
       <div class="panel-title"><h2 id="data-source-title">선수 명단 출처</h2></div>
       <p>기본 팀은 ${escapeHtml(SAMPLE_SEASON)}를 사용해요. 관리자가 등록한 팀은 상대 목록과 클럽 불러오기에 함께 표시돼요.</p>
       <ul class="data-sources">${rosterSources.map(([url, name]) => `<li><a class="text-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(name)}</a></li>`).join("")}</ul>
+      ${importedClubs.length ? `<details class="imported-roster-sources"><summary>불러온 공용 팀 ${importedClubs.length}개의 출처</summary>
+        <p>위키백과 기여자의 시즌별 명단을 사용했어요. 원본을 바탕으로 게임용 포지션을 정리하고 능력치를 추가했어요.</p>
+        <ul class="data-sources">
+          ${hasOpenFootballBase ? '<li><a class="text-link" href="https://github.com/florentfougeres/OpenFootballBase-Data" target="_blank" rel="noopener noreferrer">OpenFootballBase 데이터</a></li>' : ""}
+          <li><a class="text-link" href="https://creativecommons.org/licenses/by-sa/4.0/deed.ko" target="_blank" rel="noopener noreferrer">명단 데이터 라이선스 CC BY-SA 4.0</a></li>
+          ${importedClubs.map(({ name, rosterSource }) => `<li><a class="text-link" href="${escapeHtml(rosterSource.sourceUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(name)}</a> · ${rosterSource.provider === "Wikipedia" ? "위키백과" : "OpenFootballBase"}</li>`).join("")}
+        </ul></details>` : ""}
     </section>
     <section class="panel" aria-labelledby="data-method-title">
       <div class="panel-title"><h2 id="data-method-title">시뮬레이션과 저장 방식</h2></div>

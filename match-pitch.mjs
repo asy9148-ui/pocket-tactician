@@ -160,10 +160,12 @@ function coordinates(from, to) {
 }
 
 export function renderMatchPitch({ event, previousEvent, homeFormation, awayFormation, shirtNumbers, tacticalMoves = [],
-  substitutions = event.type === "substitution" ? [event] : [], playing = true, fast = false }) {
+  substitutions = event.type === "substitution" ? [event] : [], secondHalf = false, playing = true, fast = false }) {
   const current = scene(event, homeFormation, awayFormation, shirtNumbers, tacticalMoves);
   const previous = previousEvent ? scene(previousEvent, homeFormation, awayFormation, shirtNumbers, tacticalMoves) : current;
-  const moving = Boolean(previousEvent && playing && event.type !== "summary");
+  // Rotate the entire scene so the attacking direction and each player's flank change together.
+  const orient = (point) => secondHalf ? { x: 100 - point.x, y: 100 - point.y } : point;
+  const moving = Boolean(previousEvent && playing && event.type !== "summary" && event.type !== "restart");
   const people = ["home", "away"].map((side) => {
     const team = current.players.filter((player) => player.side === side);
     const assigned = Object.fromEntries(team.map(({ slotId, number }) => [slotId, number]));
@@ -176,12 +178,13 @@ export function renderMatchPitch({ event, previousEvent, homeFormation, awayForm
       const from = player.action === "substitute" ? { x: player.x, y: player.y <= 50 ? 5 : 95 } : previous.players[index];
       const number = assigned[player.slotId];
       return `<span class="match-player" data-position="${player.position}" data-number="${number}"${player.position === "GK" ? ' data-role="keeper"' : ""}
-        ${player.action ? ` data-action-role="${player.action}"` : ""} style="${coordinates(from, player)}">${number}</span>`;
+        ${player.action ? ` data-action-role="${player.action}"` : ""} style="${coordinates(orient(from), orient(player))}">${number}</span>`;
     }).join("");
     return `<div class="match-pitch-players match-pitch-players-${side}">${figures}</div>`;
   }).join("");
-  const ball = coordinates(current.passFrom ?? previous.ball, current.ball);
-  const via = `--via-x:${current.touch.x.toFixed(1)}%;--via-y:${current.touch.y.toFixed(1)}%`;
+  const ball = coordinates(orient(current.passFrom ?? previous.ball), orient(current.ball));
+  const touch = orient(current.touch);
+  const via = `--via-x:${touch.x.toFixed(1)}%;--via-y:${touch.y.toFixed(1)}%`;
   const type = event.type === "tactic" || Object.hasOwn(attackDepth, event.type) ? event.type : "set";
   return `<div class="match-pitch" aria-hidden="true" data-motion="${moving ? "play" : "still"}" data-speed="${fast ? "fast" : "normal"}" data-scene="${type}">
     <div class="match-field-lines"><i class="match-circle"></i><i class="match-box match-box-left"></i><i class="match-box match-box-right"></i>

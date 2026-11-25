@@ -214,10 +214,6 @@ input[type='checkbox'], input[type='range'] { accent-color: var(--accent); }
 .player-traits li { display: grid; gap: 2px; line-height: 1.45; }
 .player-traits strong { color: var(--text); font-size: 12px; }
 .player-traits li span { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-.training-log { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
-.training-log h3 { font-size: 12px; }
-.training-log ul { color: var(--muted); display: flex; flex-wrap: wrap; font-size: 11px; gap: 7px; list-style: none; margin: 8px 0 0; padding: 0; }
-.training-log strong { color: var(--accent); }
 .bench-bar { border-top: 1px solid var(--line-soft); display: grid; gap: 8px; margin-top: 13px; padding-top: 11px; }
 .bench-header { align-items: center; display: flex; flex-wrap: wrap; gap: 7px 12px; justify-content: space-between; }
 .bench-header h3 { font-size: 13px; margin: 0; }
@@ -244,6 +240,9 @@ input[type='checkbox'], input[type='range'] { accent-color: var(--accent); }
 .setup-grid > .panel > h3 small { color: var(--muted); font-size: 11px; font-weight: 500; margin-left: 3px; }
 .setup-grid > .panel > p:not(.notice) { color: var(--muted); font-size: 13px; line-height: 1.7; margin-bottom: 9px; }
 .opponent-list { display: grid; gap: 8px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.opponent-tactics { margin: 12px 0; padding: 9px; border: 1px solid var(--line); border-radius: 9px; font-size: 12px; }
+.opponent-tactics summary { color: var(--accent); cursor: pointer; }
+.opponent-tactics p { margin: 8px 0; color: var(--muted); line-height: 1.5; }
 .opponent-card { align-items: center; background: #141b15; border: 1px solid var(--line); border-radius: 9px; color: var(--text); cursor: pointer; display: flex; font-size: 12px; gap: 7px; min-height: 57px; min-width: 0; padding: 7px; text-align: left; }
 .opponent-card strong, .opponent-card small { display: block; min-width: 0; overflow-wrap: anywhere; }
 .opponent-card small { color: var(--muted); margin-top: 4px; }
@@ -267,11 +266,14 @@ input[type='checkbox'], input[type='range'] { accent-color: var(--accent); }
 .setup-grid .notice { margin: 11px 0 14px; }
 .setup-grid .notice:last-child { margin-bottom: 0; }
 .notice a { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
-.data-grid { display: grid; gap: 14px; grid-template-columns: repeat(4, minmax(0,1fr)); margin-bottom: 17px; }
+.data-grid { display: grid; gap: 14px; grid-template-columns: repeat(3, minmax(0,1fr)); margin-bottom: 17px; }
 .data-stat h2 { color: var(--muted); font-size: 12px; font-weight: 750; }
 .data-stat strong { color: var(--accent); display: block; font-size: 28px; margin-top: 4px; }
 .data-sources { color: var(--accent); font-size: 12px; margin: 0; padding-inline-start: 16px; }
 .data-sources .text-link { justify-content: start; white-space: normal; }
+.imported-roster-sources { margin-top: 10px; }
+.imported-roster-sources summary { color: var(--accent); cursor: pointer; font-size: 13px; }
+.imported-roster-sources > p { color: var(--muted); font-size: 12px; line-height: 1.55; margin-top: 8px; }
 
 dialog { background: var(--panel); border: 1px solid #49604b; border-radius: 15px; box-shadow: 0 20px 80px #000a; color: var(--text); max-height: calc(100dvh - 40px); max-width: min(505px, calc(100vw - 26px)); padding: 20px; width: 100%; }
 dialog::backdrop { backdrop-filter: blur(4px); background: #070e08bc; }
@@ -334,7 +336,7 @@ dialog form > label { display: grid; gap: 6px; }
   .detail-panel { grid-column: auto; }
   .roster-list { max-height: 263px; }
   .panel { padding: 13px; }
-  .data-grid { gap: 10px; grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .data-grid { gap: 10px; }
   .toast { bottom: calc(64px + env(safe-area-inset-bottom)); }
 }
 

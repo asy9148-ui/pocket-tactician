@@ -388,7 +388,7 @@ function profileFromSkills(player) {
     const keeper = current.position === "GK";
     return profile(
       trait("균형 잡힌 기본기", "입력한 능력치가 같아 여러 역할에 고르게 기여합니다.", { [keeper ? "goalkeeping" : "control"]: 1 }),
-      trait("뚜렷한 특기 부족", "특정 능력이 필요한 매치업에서 이점을 얻기 위해 해당 항목을 훈련할 수 있습니다.", { [keeper ? "distribution" : "transition"]: -1 }),
+      trait("뚜렷한 특기 부족", "특정 능력이 중요한 경기에서는 동료의 지원이 필요할 수 있습니다.", { [keeper ? "distribution" : "transition"]: -1 }),
     );
   }
   return profile(

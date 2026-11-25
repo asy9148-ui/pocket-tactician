@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { createCatalogApi } from "./catalog-api.mjs";
+import { seedPublicCatalog } from "./catalog-seed.mjs";
 import { openDatabase } from "./database.mjs";
 import { openPostgresDatabase } from "./postgres-database.mjs";
 import { createMatchApi } from "./match-api.mjs";
@@ -26,6 +27,7 @@ const databaseUrl = process.env.DATABASE_URL?.trim() || "";
 const hostedOnRender = process.env.RENDER === "true" || Boolean(process.env.RENDER_EXTERNAL_URL?.trim());
 const aiKey = process.env.GEMINI_API_KEY?.trim();
 const aiModel = process.env.POCKET_AI_MODEL?.trim();
+const ollamaModel = process.env.POCKET_OLLAMA_MODEL?.trim();
 let catalogApi;
 let matchApi;
 let auth;
@@ -51,6 +53,7 @@ const publicFiles = new Set([
   "matchcast.mjs",
   "match-pitch.mjs",
   "admin.mjs",
+  "roster-import.mjs",
   "views.mjs",
   "manifest.webmanifest",
   "sw.js",
@@ -134,6 +137,14 @@ server.on("error", (error) => {
 async function start() {
   const database = databaseUrl ? await openPostgresDatabase({ connectionString: databaseUrl })
     : openDatabase({ path: databasePath, legacyCatalogPath });
+  if (databaseUrl && hostedOnRender && !openAdmin) {
+    try {
+      await seedPublicCatalog(database.catalog);
+    } catch (error) {
+      await database.close();
+      throw error;
+    }
+  }
   const effectiveOrigin = openAdmin ? "" : appOrigin;
   auth = createAuthApi({ accounts: database.accounts,
     appOrigin: effectiveOrigin || (loopback && port ? `http://${addressHost}:${port}` : ""),
@@ -142,12 +153,13 @@ async function start() {
   workspaceApi = createWorkspaceApi({ workspaces: database.workspaces, userFor: auth.userFor, appOrigin: effectiveOrigin });
   catalogApi = createCatalogApi({
     store: database.catalog, adminToken: configuredToken || localToken,
+    ...(auth.configured && configuredToken ? { catalogOwner: database.catalogOwner, adminSessionFor: auth.sessionFor } : {}),
     appOrigin: effectiveOrigin,
     localLaunch: launchTicket ? { ticket: launchTicket, token: localToken, expiresAt: Date.now() + 3 * 60_000 } : undefined,
     footballKey: process.env.FOOTBALL_DATA_API_KEY?.trim(), aiKey, aiModel,
   });
   matchApi = createMatchApi({ matches: database.matches, readCatalog: database.catalog.read,
-    aiKey, aiModel, appOrigin: effectiveOrigin, userFor: auth.userFor });
+    ollamaModel, aiKey, aiModel, appOrigin: effectiveOrigin, userFor: auth.userFor });
   const closeDatabase = () => Promise.resolve().then(database.close).catch(() => {
     console.error("Could not close the database connection cleanly.");
   });

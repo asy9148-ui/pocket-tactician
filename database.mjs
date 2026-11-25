@@ -3,6 +3,8 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+const SQLITE_CONSTRAINT_PRIMARYKEY = 1555;
+
 function migrateCatalog(database, legacyPath) {
   const migration = "legacy-catalog-v1";
   const applied = database.prepare("SELECT 1 FROM applied_migrations WHERE name = ?");
@@ -64,6 +66,12 @@ export function openDatabase({ path, legacyCatalogPath } = {}) {
         google_subject TEXT NOT NULL UNIQUE,
         name TEXT NOT NULL
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS catalog_owner (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        user_id TEXT NOT NULL REFERENCES users(id),
+        pin_salt TEXT NOT NULL,
+        pin_hash TEXT NOT NULL
+      ) STRICT;
       CREATE TABLE IF NOT EXISTS auth_sessions (
         token_hash TEXT PRIMARY KEY,
         user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -86,7 +94,15 @@ export function openDatabase({ path, legacyCatalogPath } = {}) {
     migrateCatalog(database, legacyCatalogPath);
 
     const insertTeam = database.prepare("INSERT INTO public_teams (id, payload) VALUES (?, ?)");
+    const insertTeams = database.prepare(`
+      INSERT INTO public_teams (id, payload)
+      SELECT value ->> 'id', value FROM json_each(?) ORDER BY key
+    `);
     const readTeams = database.prepare("SELECT payload FROM public_teams ORDER BY rowid");
+    const readTeam = database.prepare("SELECT payload FROM public_teams WHERE id = ?");
+    const updateTeam = database.prepare("UPDATE public_teams SET payload = ? WHERE id = ?");
+    const readOwner = database.prepare("SELECT user_id AS userId, pin_salt AS salt, pin_hash AS hash FROM catalog_owner WHERE singleton = 1");
+    const bindOwner = database.prepare("INSERT INTO catalog_owner VALUES (1, ?, ?, ?) ON CONFLICT(singleton) DO NOTHING");
     const insertMatch = database.prepare("INSERT INTO matches (id, owner, created_at, payload) VALUES (?, ?, ?, ?)");
     const finishMatch = database.prepare("UPDATE matches SET completed = 1 WHERE owner = ? AND id = ? RETURNING payload");
     const readMatches = database.prepare(`
@@ -125,6 +141,41 @@ export function openDatabase({ path, legacyCatalogPath } = {}) {
       catalog: {
         read: () => readTeams.all().map(({ payload }) => JSON.parse(payload)),
         add: (team) => insertTeam.run(team.id, JSON.stringify(team)),
+        addMany(teams) {
+          try {
+            insertTeams.run(JSON.stringify(teams));
+            return true;
+          } catch (error) {
+            if (error.errcode === SQLITE_CONSTRAINT_PRIMARYKEY) return false;
+            throw error;
+          }
+        },
+        updateTactics(changes) {
+          database.exec("BEGIN IMMEDIATE");
+          try {
+            const rows = changes.map(({ id }) => readTeam.get(id));
+            if (rows.some((row) => !row)) {
+              database.exec("ROLLBACK");
+              return null;
+            }
+            const teams = changes.map((change, index) => ({ ...JSON.parse(rows[index].payload), ...change }));
+            for (const team of teams) updateTeam.run(JSON.stringify(team), team.id);
+            database.exec("COMMIT");
+            return teams;
+          } catch (error) {
+            database.exec("ROLLBACK");
+            throw error;
+          }
+        },
+      },
+      catalogOwner: {
+        read() {
+          const owner = readOwner.get();
+          return owner ? { ...owner } : null;
+        },
+        bind({ userId, salt, hash }) {
+          return bindOwner.run(userId, salt, hash).changes === 1;
+        },
       },
       matches: {
         create(owner, report) {

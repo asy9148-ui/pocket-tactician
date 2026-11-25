@@ -51,11 +51,10 @@ function playerTraits({ strengths, weaknesses }) {
   </section>`;
 }
 
-function detail(player, training, { role, number, editable, activeSlot }) {
+function detail(player, { role, number, editable, activeSlot }) {
   if (!player) return `<section class="panel detail-panel"><div class="panel-title"><h2>선수 상세</h2></div>
     <p class="empty-state">명단이나 피치에서 선수를 선택해 능력치를 확인하세요.</p></section>`;
 
-  const history = training.filter((entry) => entry.playerId === player.id).slice(0, 3);
   const skills = getPlayerSkills(player.position);
   const foot = FOOT_LABELS[getPreferredFoot(player)] ?? "미등록";
   const reference = getStylePlayer(player.styleReference);
@@ -79,7 +78,6 @@ function detail(player, training, { role, number, editable, activeSlot }) {
         <span class="stat-track"><i style="width:${Number(player[key])}%"></i></span><strong>${esc(player[key])}</strong></div>`).join("")}
     </div>
     ${editable ? `<div class="detail-actions">
-      ${canEditPlayer ? '<button class="btn primary" type="button" data-action="train-player">선수 훈련</button>' : ""}
       <button class="btn secondary" type="button" data-action="arm-player">포지션 배치</button>
       ${canEditPlayer ? '<button class="btn quiet" type="button" data-action="edit-shirt-number">등번호 설정</button>' : ""}</div>` : ""}
     ${canEditPlayer ? `<div class="record-actions player-record-actions" role="group" aria-label="커스텀 선수 관리">
@@ -87,7 +85,6 @@ function detail(player, training, { role, number, editable, activeSlot }) {
       <button class="btn quiet record-delete" type="button" data-action="delete-custom-player">선수 삭제</button>
     </div>` : ""}
     ${playerTraits(getPlayerProfile(player))}
-    ${history.length ? `<div class="training-log"><h3>최근 훈련</h3><ul>${history.map((entry) => `<li>${esc(skills[entry.skill] ?? "이전 능력치")} <strong>+${esc(entry.gain)}</strong></li>`).join("")}</ul></div>` : ""}
   </section>`;
 }
 
@@ -104,7 +101,7 @@ function benchPanel(squad, bench, editable, selectedId) {
 }
 
 export function renderBuilder(state, editor) {
-  const { squad, training } = state;
+  const { squad } = state;
   const team = squadIdentity(squad);
   const editable = canEditSquad(squad);
   const manageable = canManageTeam(squad);
@@ -158,6 +155,6 @@ export function renderBuilder(state, editor) {
         ${pitch(squad, { selectedId: editor.selectedId, editable })}
         ${benchPanel(squad, bench, editable, editor.selectedId)}
       </section>
-      ${detail(selected, training, { role, number, editable, activeSlot })}
+      ${detail(selected, { role, number, editable, activeSlot })}
     </div>`;
 }

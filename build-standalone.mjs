@@ -1,7 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
-const modules = ["player-profiles", "squads", "team-workspace", "custom-player", "tactics-note", "simulation", "report", "ui", "builder", "views", "custom-form", "match-pitch", "matchcast", "admin", "app"];
+const modules = ["player-profiles", "squads", "team-workspace", "custom-player", "tactics-note", "simulation", "report", "ui", "builder", "views", "custom-form", "match-pitch", "matchcast", "admin", "roster-import", "app"];
 const read = (filename) => readFile(new URL(filename, import.meta.url), "utf8");
 const dataUri = async (filename, type) => `data:${type};base64,${(await readFile(new URL(filename, import.meta.url))).toString("base64")}`;
 const [template, styles, reportStyles, customStyles, matchStyles, adminStyles, stadium, icon, ...sources] = await Promise.all([

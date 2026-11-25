@@ -9,7 +9,8 @@ import { parseTacticalNote } from "./tactics-note.mjs";
 import { simulateMatch } from "./simulation.mjs";
 import { renderReport } from "./report.mjs";
 import { captureReplay, createMatchTimeline, finalizeMatchOutcome, renderMatchcast, restoreReplay } from "./matchcast.mjs";
-import { blankAdminDraft, blankAdminPlayer, readAdminDraft, renderAdmin } from "./admin.mjs";
+import { adminBulkPage, blankAdminDraft, blankAdminPlayer, readAdminDraft, renderAdmin, syncAdminBulkSelection } from "./admin.mjs";
+import { MAX_BULK_REGISTRATION, MAX_ROSTER_CSV_BYTES, readRosterCsv, rosterDraftErrors } from "./roster-import.mjs";
 import { escapeHtml as esc, pageHead, squadIdentity } from "./ui.mjs";
 
 const matchInterval = { normal: 3200, fast: 950 };
@@ -45,9 +46,11 @@ let matchStarting = false;
 let matchAiAvailable = false;
 const finishingMatches = new Map();
 let adminToken = "";
+const emptyBulk = () => ({ fileName: "", groups: [], selectedIds: [], openIds: [], query: "", page: 0, limit: MAX_BULK_REGISTRATION });
 const admin = {
   connected: false, authenticated: false, busy: false, error: "", success: "", review: "",
-  footballAvailable: false, aiAvailable: false, draft: blankAdminDraft(), teams: [],
+  access: null, editingTacticsId: "",
+  footballAvailable: false, aiAvailable: false, draft: blankAdminDraft(), teams: [], bulk: emptyBulk(),
 };
 
 function save() {
@@ -79,6 +82,7 @@ function showPage(page) {
   main.focus({ preventScroll: true });
   schedulePlayback();
   if (["squad", "simulation", "admin"].includes(page)) void refreshSharedCatalog();
+  if (page === "admin") void refreshAdminAccess();
   if (!account.loading && ["home", "simulation", "report"].includes(page)) void refreshMatchReports();
 }
 
@@ -158,7 +162,7 @@ function render() {
     simulation: () => active ? renderSimulation(viewState) : renderEmptyWorkspace("매치업 설정"),
     match: () => renderMatchcast(playback.match, playback),
     data: () => renderData(viewState),
-    admin: () => renderAdmin({ ...admin, savedTeams: state.teams, activeTeamId: state.activeTeamId }),
+    admin: () => renderAdmin({ ...admin, savedTeams: state.teams, activeTeamId: state.activeTeamId, googleConfigured: account.googleConfigured }),
     report: renderReportPage,
   };
   const waiting = !["admin", "data", "match"].includes(view) && (account.loading || (account.user && !account.workspaceReady));
@@ -251,7 +255,7 @@ function deleteTeamDialog() {
   const squad = getActiveTeam(state)?.squad;
   if (!squad) return;
   openForm("저장된 팀 삭제", `<p><strong>${esc(squad.name)}</strong> 팀을 이 브라우저의 저장 목록에서 삭제할까요?</p>
-    <p>이 스쿼드의 명단, 훈련 기록과 교체 계획이 함께 삭제돼요. 기존 전술 리포트는 계속 볼 수 있어요.</p>
+    <p>이 스쿼드의 선수 명단과 교체 계획이 함께 삭제돼요. 기존 전술 리포트는 계속 볼 수 있어요.</p>
     ${squad.teamId ? "<p>클럽 원본은 ‘클럽 명단 불러오기’에서 다시 가져올 수 있어요.</p>" : ""}
     <input type="hidden" name="id" value="${esc(squad.id)}">`, "delete-team", "저장 목록에서 삭제");
 }
@@ -282,7 +286,7 @@ function editPlayerDialog() {
 function deletePlayerDialog() {
   const player = selectedCustomPlayer();
   if (!player) return;
-  openForm("커스텀 선수 삭제", `<p><strong>${esc(player.name)}</strong> 선수와 해당 선수의 훈련 기록을 현재 팀에서 삭제해요.</p>
+  openForm("커스텀 선수 삭제", `<p><strong>${esc(player.name)}</strong> 선수를 현재 팀에서 삭제해요.</p>
     <input type="hidden" name="id" value="${esc(player.id)}">`, "delete-player", "선수 삭제");
 }
 
@@ -390,20 +394,6 @@ function applyTraitSuggestion(button) {
   input.focus({ preventScroll: true });
 }
 
-function trainingDialog() {
-  const player = selectedCustomPlayer();
-  if (!player) return;
-  const options = Object.entries(getPlayerSkills(player.position)).filter(([key]) => player[key] < 99)
-    .map(([key, name]) => `<option value="${key}">${name} · ${player[key]} → ${Math.min(99, player[key] + 2)}</option>`).join("");
-  if (!options) {
-    announce("이 선수의 모든 능력치가 최고치에 도달했어요.");
-    return;
-  }
-  openForm("선수 훈련", `<p><strong>${esc(player.name)}</strong>의 능력치를 강화합니다. 종합 능력치는 최대 99까지 1씩 오릅니다.</p>
-    <input type="hidden" name="id" value="${esc(player.id)}">
-    <label>훈련 항목<select name="skill" required>${options}</select></label>`, "train", "훈련 완료");
-}
-
 function readName(form, fields, kind, limit) {
   const name = String(fields.get("name") ?? "").trim().slice(0, limit);
   if (!name) {
@@ -434,9 +424,9 @@ function saveCustomPlayer(form, fields, record) {
   const effects = getTraitEffects(position);
   const base = averageStats(Object.values(stats));
   const sameSkillGroup = existing && (existing.position === "GK") === (position === "GK");
-  const trainedOffset = sameSkillGroup
+  const ratingOffset = sameSkillGroup
     ? existing.rating - averageStats(Object.keys(stats).map((key) => existing[key])) : 0;
-  const rating = Math.min(99, Math.max(1, base + (Number.isFinite(trainedOffset) ? trainedOffset : 0)));
+  const rating = Math.min(99, Math.max(1, base + (Number.isFinite(ratingOffset) ? ratingOffset : 0)));
   const player = {
     name, position, rating, id: existing?.id ?? newId(), ...stats, shirtNumber, isCustom: true,
     preferredFoot: Object.hasOwn(FOOT_LABELS, foot) ? foot : "",
@@ -476,7 +466,7 @@ function submitForm(event) {
   const fields = new FormData(form);
   const active = getActiveTeam(state);
   if (!active && !["import", "new-team"].includes(form.dataset.form)) return;
-  const squadForms = ["delete-player", "custom", "shirt", "train", "bench"];
+  const squadForms = ["delete-player", "custom", "shirt", "bench"];
   if (squadForms.includes(form.dataset.form) && !canEditSquad(active.squad)) return;
   let message;
   if (form.dataset.form === "import") {
@@ -532,17 +522,6 @@ function submitForm(event) {
     if (Number.isNaN(shirtNumber)) return;
     player.shirtNumber = shirtNumber;
     message = `${player.name}의 등번호 설정을 저장했어요.`;
-  } else if (form.dataset.form === "train") {
-    const player = roster().find((item) => item.id === fields.get("id"));
-    const skill = fields.get("skill");
-    if (!isCustomPlayer(player)) return;
-    const skills = getPlayerSkills(player.position);
-    if (!Object.hasOwn(skills, skill) || player[skill] >= 99) return;
-    const gain = Math.min(2, 99 - player[skill]);
-    player[skill] += gain;
-    player.rating = Math.min(99, player.rating + 1);
-    active.training = [{ playerId: player.id, skill, gain, createdAt: new Date().toISOString() }, ...active.training].slice(0, 100);
-    message = `${player.name} · ${skills[skill]} +${gain}`;
   } else {
     return;
   }
@@ -787,7 +766,10 @@ async function loadAccount() {
   render();
   try {
     const { user, googleConfigured } = await apiRequest("/api/auth/me");
-    if (user?.id !== account.user?.id) resetAccountWorkspace();
+    if (user?.id !== account.user?.id) {
+      resetAccountWorkspace();
+      if (admin.access?.pinAvailable) resetAdminSession();
+    }
     account.user = user ?? null;
     account.googleConfigured = Boolean(googleConfigured);
     if (account.user) {
@@ -806,6 +788,7 @@ async function loadAccount() {
     account.loading = false;
     render();
     void refreshMatchReports();
+    if (currentPage === "admin") void refreshAdminAccess();
   }
 }
 
@@ -871,6 +854,7 @@ async function signOut(discardChanges = false) {
     resetAccountWorkspace();
     resetAdminSession();
     admin.draft = blankAdminDraft();
+    if (currentPage === "admin") void refreshAdminAccess();
     announce("로그아웃했어요. 이제 게스트로 플레이해요.");
   } catch (error) {
     announce(error.message);
@@ -954,9 +938,21 @@ function refreshSharedCatalog() {
   return catalogRequest;
 }
 
+async function refreshAdminAccess() {
+  if (!serverMode) return;
+  try {
+    const access = await apiRequest("/api/admin/access");
+    if (JSON.stringify(admin.access) === JSON.stringify(access)) return;
+    admin.access = access;
+    if (currentPage === "admin" && !admin.busy) render();
+  } catch {
+    // Older local servers still support administrator codes.
+  }
+}
+
 function resetAdminSession() {
   adminToken = "";
-  Object.assign(admin, { authenticated: false, footballAvailable: false, aiAvailable: false, error: "", success: "", review: "" });
+  Object.assign(admin, { authenticated: false, footballAvailable: false, aiAvailable: false, error: "", success: "", review: "", bulk: emptyBulk(), editingTacticsId: "" });
 }
 
 function setAdminSession(token, settings) {
@@ -999,6 +995,47 @@ function claimAdminLaunch(ticket) {
 function submitAdminForm(event) {
   const form = event.target;
   switch (form.dataset.form) {
+    case "admin-pin-setup":
+    case "admin-pin": {
+      event.preventDefault();
+      if (admin.busy || !admin.access?.signedIn) return;
+      const fields = new FormData(form);
+      const pin = String(fields.get("pin") ?? "");
+      const setup = form.dataset.form === "admin-pin-setup";
+      const token = setup ? String(fields.get("token") ?? "").trim() : undefined;
+      void runAdminTask(async () => {
+        const settings = await apiRequest(setup ? "/api/admin/pin/setup" : "/api/admin/pin", { body: { pin, token } });
+        setAdminSession(settings.token, settings);
+        await refreshAdminAccess();
+      });
+      break;
+    }
+    case "admin-tactics": {
+      event.preventDefault();
+      if (!admin.authenticated || admin.busy) return;
+      const fields = new FormData(form);
+      const id = form.dataset.id;
+      const team = admin.teams.find((entry) => entry.id === id);
+      if (!team) return;
+      const formation = fields.get("formation");
+      const tactic = fields.get("tactic");
+      const tacticalNote = String(fields.get("tacticalNote") ?? "").trim();
+      const changes = formation !== team.formation || tactic !== team.tactic || tacticalNote !== (team.tacticalNote ?? "");
+      if (!changes) return;
+      const tacticsSource = team.tacticsSource ? {
+        lastMatchDate: team.tacticsSource.lastMatchDate,
+        formation: formation === team.formation ? team.tacticsSource.formation : [],
+        style: tactic === team.tactic && tacticalNote === (team.tacticalNote ?? "") ? team.tacticsSource.style : [],
+      } : undefined;
+      rememberManualAdminDraft();
+      void runAdminTask(async () => {
+        const { teams } = await apiRequest("/api/admin/teams/tactics", { token: adminToken, body: { teams: [{ id, formation, tactic, tacticalNote, tacticsSource }] } });
+        const savedTeam = teams[0];
+        updateCatalog(admin.teams.map((entry) => entry.id === id ? savedTeam : entry));
+        admin.success = `${savedTeam.name}의 전술을 저장했어요.`;
+      });
+      break;
+    }
     case "admin-auth": {
       event.preventDefault();
       const token = String(new FormData(form).get("token") || "").trim();
@@ -1087,6 +1124,126 @@ function reviewAdminRoster(form) {
   });
 }
 
+function rememberManualAdminDraft() {
+  const form = main.querySelector('form[data-form="admin-team"]');
+  if (form) admin.draft = readAdminDraft(form);
+}
+
+function redrawAdminBulk(focusSelector, { caret, preserveScroll } = {}) {
+  rememberManualAdminDraft();
+  const scrollTop = preserveScroll ? main.querySelector(".admin-bulk-groups")?.scrollTop : 0;
+  const opened = new Set(admin.bulk.openIds);
+  for (const details of main.querySelectorAll("details[data-bulk-team-id]")) {
+    if (details.open) opened.add(details.dataset.bulkTeamId);
+    else opened.delete(details.dataset.bulkTeamId);
+  }
+  admin.bulk.openIds = [...opened];
+  render();
+  const groups = main.querySelector(".admin-bulk-groups");
+  if (groups && scrollTop) groups.scrollTop = scrollTop;
+  const focus = focusSelector && main.querySelector(focusSelector);
+  focus?.focus({ preventScroll: true });
+  if (Number.isInteger(caret)) focus?.setSelectionRange(caret, caret);
+}
+
+function moveAdminBulkPage(offset) {
+  if (!admin.authenticated || admin.busy) return;
+  const { page, pages } = adminBulkPage(admin.bulk);
+  admin.bulk.page = Math.max(0, Math.min(pages - 1, page + offset));
+  redrawAdminBulk('[data-control="admin-bulk-query"]');
+}
+
+function selectAdminBulkPage() {
+  if (!admin.authenticated || admin.busy) return;
+  const selected = new Set(admin.bulk.selectedIds);
+  for (const { id, errors } of adminBulkPage(admin.bulk).groups) {
+    if (!errors.length && selected.size < MAX_BULK_REGISTRATION) selected.add(id);
+  }
+  admin.bulk.selectedIds = [...selected];
+  syncAdminBulkSelection(main, admin.bulk);
+  main.querySelector('[data-action="admin-bulk-clear"]')?.focus({ preventScroll: true });
+}
+
+function clearAdminBulkSelection() {
+  if (!admin.authenticated || admin.busy) return;
+  admin.bulk.selectedIds = [];
+  syncAdminBulkSelection(main, admin.bulk);
+  main.querySelector('[data-action="admin-bulk-select-all"]:enabled, [data-control="admin-bulk-query"]')?.focus({ preventScroll: true });
+}
+
+function changeAdminBulkTeam(id, checked) {
+  if (!admin.authenticated || admin.busy) return;
+  const group = admin.bulk.groups.find((entry) => entry.id === id);
+  if (!group || group.errors.length) return;
+  const selected = new Set(admin.bulk.selectedIds);
+  if (!checked) selected.delete(id);
+  else if (selected.size < MAX_BULK_REGISTRATION) selected.add(id);
+  else announce(`한 번에 ${MAX_BULK_REGISTRATION}팀까지 등록할 수 있어요.`);
+  admin.bulk.selectedIds = [...selected];
+  syncAdminBulkSelection(main, admin.bulk);
+}
+
+function changeAdminBulkPosition(id, index, position) {
+  if (!admin.authenticated || admin.busy || !Object.hasOwn(POSITIONS, position)) return;
+  const group = admin.bulk.groups.find((entry) => entry.id === id);
+  const player = group?.team.players[index];
+  if (!player || group.registered) return;
+  const { name, shirtNumber } = player;
+  group.team.players[index] = { ...blankAdminPlayer(position), name, shirtNumber };
+  group.errors = rosterDraftErrors(group.team);
+  if (group.errors.length) admin.bulk.selectedIds = admin.bulk.selectedIds.filter((value) => value !== group.id);
+  redrawAdminBulk(`[data-control="admin-bulk-position"][data-id="${group.id}"][data-index="${index}"]`, { preserveScroll: true });
+}
+
+function searchAdminBulk(input) {
+  if (input.dataset.control !== "admin-bulk-query" || !admin.authenticated || admin.busy) return;
+  const query = input.value.slice(0, 120);
+  if (admin.bulk.query === query) return;
+  admin.bulk.query = query;
+  admin.bulk.page = 0;
+  redrawAdminBulk('[data-control="admin-bulk-query"]', { caret: input.selectionStart });
+}
+
+function loadAdminRosterCsv(file) {
+  if (!admin.authenticated || admin.busy || !file) return;
+  rememberManualAdminDraft();
+  void runAdminTask(async () => {
+    admin.bulk = emptyBulk();
+    if (!file.size || file.size > MAX_ROSTER_CSV_BYTES) throw new Error("8MB 이하의 명단 CSV 파일을 선택해 주세요.");
+    let text;
+    try {
+      text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+    } catch {
+      throw new Error("UTF-8 형식의 CSV 파일을 선택해 주세요.");
+    }
+    const groups = readRosterCsv(text);
+    const registered = new Set(admin.teams.filter(({ rosterSource }) => rosterSource?.season).map(({ name }) => name));
+    for (const group of groups) {
+      if (!registered.has(group.team.name)) continue;
+      group.registered = true;
+      group.errors.push("이 시즌의 팀 명단을 이미 등록했어요.");
+    }
+    admin.bulk = { ...emptyBulk(), fileName: file.name, groups };
+  });
+}
+
+function registerAdminRosterBatch() {
+  if (!admin.authenticated || admin.busy) return;
+  const selected = new Set(admin.bulk.selectedIds);
+  const drafts = admin.bulk.groups.filter(({ id, errors }) => selected.has(id) && errors.length === 0).map(({ team }) => team);
+  if (!drafts.length || drafts.length > MAX_BULK_REGISTRATION) return;
+  rememberManualAdminDraft();
+  void runAdminTask(async () => {
+    const { teams } = await apiRequest("/api/admin/teams/bulk", { token: adminToken, body: { teams: drafts } });
+    await catalogRequest;
+    updateCatalog([...admin.teams, ...teams]);
+    admin.success = `공용 팀 ${teams.length}개를 등록했어요. 상대 선택과 클럽 명단 불러오기에 표시돼요.`;
+    const registered = new Set(drafts);
+    admin.bulk.groups = admin.bulk.groups.filter(({ team }) => !registered.has(team));
+    admin.bulk.selectedIds = [];
+  });
+}
+
 async function copyReport() {
   const report = activeReport();
   if (!report) return;
@@ -1161,7 +1318,6 @@ document.addEventListener("click", (event) => {
     "cancel-assignment": () => { editor.assignId = ""; render(); },
     "sign-out": () => void signOut(),
     "retry-account": retryAccount,
-    "train-player": trainingDialog,
     "edit-shirt-number": shirtNumberDialog,
     "edit-custom-player": editPlayerDialog,
     "delete-custom-player": deletePlayerDialog,
@@ -1200,6 +1356,24 @@ document.addEventListener("click", (event) => {
     "admin-remove-player": () => updateAdminRoster(button.form, (draft) => draft.players.splice(Number(button.dataset.index), 1)),
     "admin-football-draft": fetchAdminRoster,
     "admin-ai-review": () => reviewAdminRoster(button.form),
+    "admin-bulk-submit": registerAdminRosterBatch,
+    "admin-edit-tactics": () => {
+      if (!admin.authenticated || admin.busy || !admin.teams.some((team) => team.id === id)) return;
+      rememberManualAdminDraft();
+      admin.editingTacticsId = id;
+      render();
+      document.querySelector("#admin-tactics-panel")?.scrollIntoView({ block: "start" });
+      main.querySelector('[data-form="admin-tactics"] select')?.focus({ preventScroll: true });
+    },
+    "admin-cancel-tactics": () => {
+      rememberManualAdminDraft();
+      admin.editingTacticsId = "";
+      render();
+    },
+    "admin-bulk-select-all": selectAdminBulkPage,
+    "admin-bulk-clear": clearAdminBulkSelection,
+    "admin-bulk-prev-page": () => moveAdminBulkPage(-1),
+    "admin-bulk-next-page": () => moveAdminBulkPage(1),
     "go-simulation": () => go("simulation"),
     "open-report": () => { reportId = id; reportTab = "analysis"; go("report"); },
     "report-tab": () => {
@@ -1220,6 +1394,18 @@ function refreshRoster() {
 
 main.addEventListener("change", (event) => {
   const { value, dataset } = event.target;
+  if (dataset.control === "admin-bulk-file") {
+    loadAdminRosterCsv(event.target.files?.[0]);
+    return;
+  }
+  if (dataset.control === "admin-bulk-team") {
+    changeAdminBulkTeam(value, event.target.checked);
+    return;
+  }
+  if (dataset.control === "admin-bulk-position") {
+    changeAdminBulkPosition(dataset.id, Number(dataset.index), value);
+    return;
+  }
   if (dataset.adminPosition !== undefined) {
     updateAdminRoster(event.target.form, () => {});
     return;
@@ -1258,7 +1444,13 @@ main.addEventListener("change", (event) => {
 
 main.addEventListener("submit", submitAdminForm);
 
+main.addEventListener("compositionend", (event) => searchAdminBulk(event.target));
+
 main.addEventListener("input", (event) => {
+  if (event.target.dataset.control === "admin-bulk-query") {
+    if (!event.isComposing) searchAdminBulk(event.target);
+    return;
+  }
   if (event.target.dataset.control === "sub-minute") {
     const active = getActiveTeam(state);
     if (active) updateSubstitution(active, event.target.dataset, event.target.value);

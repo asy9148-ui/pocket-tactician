@@ -200,7 +200,7 @@ export function createMatchTimeline({ squad, opponent, outcome, substitution, su
   const events = [
     { minute: 0, type: "kickoff", text: `${squad.name}와 ${opponent.name}의 경기가 시작됩니다.` },
     { minute: 45, type: "half", text: "전반전이 끝났습니다. 두 팀이 라커룸으로 향합니다." },
-    { minute: 46, type: "restart", text: "후반전이 시작됩니다. 양 팀이 다시 움직이기 시작합니다." },
+    { minute: 46, type: "restart", text: "양 팀이 진영을 바꿔 후반전을 시작합니다." },
     { minute: 90, type: "full", text: "주심의 휘슬과 함께 경기가 끝났습니다." },
   ];
   for (const { slotId, minute, player, shirtNumber } of changes) {
@@ -414,6 +414,14 @@ function teamCard(team, color, label) {
   </div>`;
 }
 
+function matchEnds(match, secondHalf) {
+  const home = { name: match.squad.name, side: "home" };
+  const away = { name: match.opponent.name, side: "away" };
+  const ends = secondHalf ? [away, home] : [home, away];
+  return `<dl class="match-ends" aria-label="경기장 진영">${ends.map(({ name, side }, index) => `
+    <div data-side="${side}"><dt>${index === 0 ? "왼쪽 진영" : "오른쪽 진영"}</dt><dd>${esc(name)}</dd></div>`).join("")}</dl>`;
+}
+
 function currentScene(event) {
   const minute = event.minute === null ? "요약" : `${esc(event.minute)}분`;
   return `<div class="match-current-scene" data-scene="${esc(event.type)}">
@@ -448,17 +456,18 @@ export function renderMatchcast(match, { cursor = 0, playing = true, fast = fals
   const status = finished ? "경기 종료" : playing ? "중계 진행 중" : "중계 일시정지";
   const played = match.events.slice(0, index + 1);
   const showText = view === "commentary";
+  const secondHalf = !match.reconstructed && event.minute > 45;
   const title = replaying ? "경기 다시 보기" : "경기 진행";
   const description = match.reconstructed ? "저장된 결과로 재구성한 중계예요."
     : match.source === "ai" ? "AI가 만든 경기 장면을 경기장과 문자 중계에서 볼 수 있어요."
     : replaying ? "킥오프부터 경기 종료까지 다시 보세요." : "경기장과 문자 중계에서 같은 장면을 볼 수 있어요.";
   const reportLabel = replaying ? "전술 리포트로 돌아가기" : "전술 리포트 보기";
-  const content = showText ? matchCommentary(played, finished) : `${renderMatchPitch({
+  const content = showText ? matchCommentary(played, finished) : `${matchEnds(match, secondHalf)}${renderMatchPitch({
     event, previousEvent: match.events[index - 1], homeFormation: match.squad.formation,
     awayFormation: match.opponent.formation, shirtNumbers: match.shirtNumbers,
     tacticalMoves: match.events.filter(({ type }) => type === "tactic").map(({ tacticMove }) => tacticMove),
     substitutions: played.filter(({ type }) => type === "substitution"),
-    playing, fast,
+    secondHalf, playing, fast,
   })}${finished ? "" : currentScene(event)}`;
   return `${pageHead(title, description)}
     <div class="matchcast" data-matchcast-index="${index}" style="--match-home:${homeMarkerColor};--match-away:${awayMarkerColor}">

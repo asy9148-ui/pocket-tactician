@@ -1,4 +1,4 @@
-const cacheName = "pocket-tactician-v21";
+const cacheName = "pocket-tactician-v27";
 const shell = [
   "./",
   "./index.html",
@@ -17,6 +17,7 @@ const shell = [
   "./match-pitch.mjs",
   "./matchcast.css",
   "./admin.mjs",
+  "./roster-import.mjs",
   "./admin.css",
   "./simulation.mjs",
   "./report.mjs",

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { ApiError, readJson, sendJson } from "./catalog-api.mjs";
-import { MatchAiError, generateAiScenes } from "./match-ai.mjs";
+import { MatchAiError, generateAiScenes, matchAiProvider } from "./match-ai.mjs";
 import { captureReplay, createMatchTimeline, finalizeMatchOutcome } from "./matchcast.mjs";
 import { FOOT_LABELS, TRAIT_EFFECT_LABELS, getPlayerSkills, normalizePlayer } from "./player-profiles.mjs";
 import { simulateMatch } from "./simulation.mjs";
@@ -118,22 +118,25 @@ function teamColor(team) {
   return /^#[\da-f]{6}$/i.test(team?.color ?? "") ? team.color : "#bcf36c";
 }
 
-export function createMatchApi({ matches, readCatalog, userFor = () => null, aiKey = "", aiModel = "", appOrigin = "", fetchImpl = globalThis.fetch }) {
-  const aiAvailable = Boolean(aiKey && /^gemini-[a-z0-9.-]{1,80}$/i.test(aiModel) && typeof fetchImpl === "function");
+export function createMatchApi({ matches, readCatalog, userFor = () => null, ollamaModel = "", aiKey = "", aiModel = "", appOrigin = "", fetchImpl = globalThis.fetch }) {
+  const aiConfig = { ollamaModel, aiKey, aiModel, fetchImpl };
+  const provider = matchAiProvider(aiConfig);
+  const aiAvailable = Boolean(provider);
+  const inFlightLimit = provider === "ollama" ? 1 : maxAiInFlight;
   const aiStarts = [];
   let aiInFlight = 0;
 
   async function scenesFor(match) {
-    if (!aiAvailable) throw new ApiError(503, "서버에 경기 생성용 Gemini 키와 모델을 설정해 주세요.");
+    if (!aiAvailable) throw new ApiError(503, "서버에 AI 경기 생성 모델을 설정해 주세요.");
     const now = Date.now();
     while (aiStarts.length && now - aiStarts[0] >= aiWindowMs) aiStarts.shift();
-    if (aiInFlight >= maxAiInFlight || aiStarts.length >= maxAiStarts) {
+    if (aiInFlight >= inFlightLimit || aiStarts.length >= maxAiStarts) {
       throw new ApiError(429, "AI 경기 생성 요청이 많아요. 잠시 후 다시 시도해 주세요.");
     }
     aiStarts.push(now);
     aiInFlight += 1;
     try {
-      return await generateAiScenes({ ...match, aiKey, aiModel, fetchImpl });
+      return await generateAiScenes({ ...match, ...aiConfig });
     } finally {
       aiInFlight -= 1;
     }
