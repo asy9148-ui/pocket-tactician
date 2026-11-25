@@ -4,7 +4,7 @@ import { renderBuilder, renderEmptyWorkspace, rosterRows } from "./builder.mjs";
 import { FOOT_LABELS, getPlayerSkills } from "./player-profiles.mjs";
 import { findStylePlayers, getStylePlayer, getTraitEffects, getTraitSuggestions } from "./custom-player.mjs";
 import { renderCustomForm, renderCustomSkills, renderEffectOptions, renderStyleResults, renderTraitSuggestions } from "./custom-form.mjs";
-import { renderHome, renderSimulation, renderData, renderTacticalFeedback } from "./views.mjs";
+import { renderHome, renderSimulation, renderData, renderTacticalFeedback, renderOpponentGroups } from "./views.mjs";
 import { parseTacticalNote } from "./tactics-note.mjs";
 import { simulateMatch } from "./simulation.mjs";
 import { renderReport } from "./report.mjs";
@@ -24,6 +24,8 @@ const editor = { selectedId: "", assignId: "", query: "", position: "" };
 const pages = { home: "대시보드", squad: "스쿼드", simulation: "시뮬레이션", match: "경기 진행",
   report: "전술 리포트", data: "데이터 및 저장", admin: "공용 팀 관리" };
 const state = restoreWorkspace(null);
+let opponentQuery = "";
+const opponentOpenLeagues = new Set();
 const account = { user: null, googleConfigured: false, loading: serverMode, workspaceReady: false,
   revision: 0, error: "", conflict: false, busy: false };
 let workspaceChange = 0;
@@ -49,7 +51,7 @@ let adminToken = "";
 const emptyBulk = () => ({ fileName: "", groups: [], selectedIds: [], openIds: [], query: "", page: 0, limit: MAX_BULK_REGISTRATION });
 const admin = {
   connected: false, authenticated: false, busy: false, error: "", success: "", review: "",
-  access: null, editingTacticsId: "",
+  access: null, editingTacticsId: "", editingDetailsId: "", detailsDraft: null, detailsBaseline: null,
   footballAvailable: false, aiAvailable: false, draft: blankAdminDraft(), teams: [], bulk: emptyBulk(),
 };
 
@@ -143,6 +145,7 @@ function render() {
   const viewState = { ...state, ...active, canPublishTeam: admin.authenticated,
     tacticalPlan: view === "simulation" && active ? planFor(active.squad) : undefined,
     matchInProgress: Boolean(playback && !matchFinished()), serverMode, matchStarting, matchAiAvailable,
+    opponentQuery, opponentOpenLeagues,
     accountName: account.user?.name, accountError: account.error, accountConflict: account.conflict,
     accountWorkspaceReady: account.workspaceReady, canGoogleSignIn: account.googleConfigured };
   const previous = document.activeElement;
@@ -776,6 +779,7 @@ async function loadAccount() {
       const { workspace, revision } = await apiRequest("/api/workspace", { accountId: account.user.id });
       const reports = state.reports;
       Object.assign(state, restoreWorkspace(workspace), { reports });
+      syncCatalogPlayerNames();
       account.revision = revision;
       account.workspaceReady = true;
       account.conflict = false;
@@ -915,6 +919,7 @@ function updateCatalog(teams) {
   if (!changed) return;
   catalogSignature = signature;
   setManagedTeams(teams);
+  syncCatalogPlayerNames();
   admin.connected = true;
   admin.teams = getTeamCatalog().filter((team) => team.id.startsWith("managed-"));
   const importSelect = dialog.querySelector('form[data-form="import"] select[name="team"]');
@@ -925,6 +930,17 @@ function updateCatalog(teams) {
   }
   if (!dialog.open && ["home", "squad", "simulation", "data"].includes(currentPage)) render();
   else if (currentPage === "admin" && !admin.authenticated && !admin.busy) render();
+}
+
+function syncCatalogPlayerNames() {
+  for (const { squad } of state.teams) {
+    const club = getTeam(squad.teamId);
+    if (!club?.id.startsWith("managed-")) continue;
+    const names = new Map(club.players.map(({ id, name }) => [id, name]));
+    for (const player of [...squad.lineup.map((slot) => slot.player), ...squad.reserve]) {
+      if (player && names.has(player.id)) player.name = names.get(player.id);
+    }
+  }
 }
 
 function refreshSharedCatalog() {
@@ -952,7 +968,8 @@ async function refreshAdminAccess() {
 
 function resetAdminSession() {
   adminToken = "";
-  Object.assign(admin, { authenticated: false, footballAvailable: false, aiAvailable: false, error: "", success: "", review: "", bulk: emptyBulk(), editingTacticsId: "" });
+  Object.assign(admin, { authenticated: false, footballAvailable: false, aiAvailable: false, error: "", success: "", review: "", bulk: emptyBulk(),
+    editingTacticsId: "", editingDetailsId: "", detailsDraft: null, detailsBaseline: null });
 }
 
 function setAdminSession(token, settings) {
@@ -1033,6 +1050,36 @@ function submitAdminForm(event) {
         const savedTeam = teams[0];
         updateCatalog(admin.teams.map((entry) => entry.id === id ? savedTeam : entry));
         admin.success = `${savedTeam.name}의 전술을 저장했어요.`;
+      });
+      break;
+    }
+    case "admin-details": {
+      event.preventDefault();
+      if (!admin.authenticated || admin.busy) return;
+      const team = admin.detailsBaseline;
+      if (team?.id !== form.dataset.id) return;
+      const draft = readAdminDetails(form);
+      admin.detailsDraft = draft;
+      const previousNames = new Map(team.players.map(({ id, name }) => [id, name]));
+      const players = draft.players.map(({ id, name }) => ({ id, name: name.trim() }))
+        .filter(({ id, name }) => name !== previousNames.get(id));
+      const changedColor = draft.color.toLowerCase() !== team.color.toLowerCase();
+      if (!changedColor && !players.length) {
+        announce("변경한 내용이 없어요.");
+        return;
+      }
+      rememberManualAdminDraft();
+      void runAdminTask(async () => {
+        const { team: savedTeam } = await apiRequest("/api/admin/teams/details", { token: adminToken, body: {
+          id: draft.id, ...(changedColor ? { color: draft.color } : {}), ...(players.length ? { players } : {}),
+        } });
+        await catalogRequest;
+        updateCatalog(admin.teams.map((entry) => entry.id === savedTeam.id ? savedTeam : entry));
+        admin.detailsDraft = null;
+        admin.detailsBaseline = null;
+        admin.editingDetailsId = "";
+        admin.success = `${savedTeam.name}의 팀 정보를 저장했어요.`;
+        if (currentPage === "admin") announce(admin.success);
       });
       break;
     }
@@ -1127,6 +1174,14 @@ function reviewAdminRoster(form) {
 function rememberManualAdminDraft() {
   const form = main.querySelector('form[data-form="admin-team"]');
   if (form) admin.draft = readAdminDraft(form);
+}
+
+function readAdminDetails(form) {
+  return {
+    id: form.dataset.id,
+    color: form.elements.color.value,
+    players: [...form.querySelectorAll('[name="playerName"]')].map((field) => ({ id: field.dataset.playerId, name: field.value })),
+  };
 }
 
 function redrawAdminBulk(focusSelector, { caret, preserveScroll } = {}) {
@@ -1334,9 +1389,12 @@ document.addEventListener("click", (event) => {
     "close-dialog": () => dialog.close(),
     "select-opponent": () => {
       if (!getTeam(id)) return;
+      const offset = main.querySelector("[data-opponent-results]")?.scrollTop ?? 0;
       state.opponentId = id;
       save();
       render();
+      const results = main.querySelector("[data-opponent-results]");
+      if (results) results.scrollTop = offset;
       main.querySelector(`[data-action="select-opponent"][data-id="${id}"]`)?.focus({ preventScroll: true });
     },
     "run-simulation": () => runSimulation(button),
@@ -1360,6 +1418,9 @@ document.addEventListener("click", (event) => {
     "admin-edit-tactics": () => {
       if (!admin.authenticated || admin.busy || !admin.teams.some((team) => team.id === id)) return;
       rememberManualAdminDraft();
+      admin.editingDetailsId = "";
+      admin.detailsDraft = null;
+      admin.detailsBaseline = null;
       admin.editingTacticsId = id;
       render();
       document.querySelector("#admin-tactics-panel")?.scrollIntoView({ block: "start" });
@@ -1369,6 +1430,29 @@ document.addEventListener("click", (event) => {
       rememberManualAdminDraft();
       admin.editingTacticsId = "";
       render();
+    },
+    "admin-edit-details": () => {
+      const team = admin.teams.find((entry) => entry.id === id);
+      if (!admin.authenticated || admin.busy || !team) return;
+      rememberManualAdminDraft();
+      if (admin.editingDetailsId !== id) {
+        admin.detailsBaseline = team;
+        admin.detailsDraft = { id, color: team.color, players: team.players.map(({ id: playerId, name }) => ({ id: playerId, name })) };
+      }
+      admin.editingTacticsId = "";
+      admin.editingDetailsId = id;
+      render();
+      main.querySelector("#admin-details-panel")?.scrollIntoView({ block: "start" });
+      main.querySelector('[data-form="admin-details"] input')?.focus({ preventScroll: true });
+    },
+    "admin-cancel-details": () => {
+      rememberManualAdminDraft();
+      const editing = admin.editingDetailsId;
+      admin.editingDetailsId = "";
+      admin.detailsDraft = null;
+      admin.detailsBaseline = null;
+      render();
+      main.querySelector(`[data-action="admin-edit-details"][data-id="${editing}"]`)?.focus();
     },
     "admin-bulk-select-all": selectAdminBulkPage,
     "admin-bulk-clear": clearAdminBulkSelection,
@@ -1444,9 +1528,33 @@ main.addEventListener("change", (event) => {
 
 main.addEventListener("submit", submitAdminForm);
 
-main.addEventListener("compositionend", (event) => searchAdminBulk(event.target));
+function searchOpponents(input) {
+  opponentQuery = input.value.slice(0, 120);
+  const results = main.querySelector("[data-opponent-results]");
+  if (results) {
+    results.innerHTML = renderOpponentGroups(getTeamCatalog(), state.opponentId, opponentQuery, opponentOpenLeagues);
+    results.scrollTop = 0;
+  }
+}
+
+main.addEventListener("toggle", (event) => {
+  const league = event.target.dataset?.opponentLeague;
+  if (opponentQuery.trim() || !league || !main.contains(event.target)) return;
+  if (event.target.open) opponentOpenLeagues.add(league);
+  else opponentOpenLeagues.delete(league);
+}, true);
+
+main.addEventListener("compositionend", (event) => {
+  if (event.target.dataset.control === "opponent-search") searchOpponents(event.target);
+  else searchAdminBulk(event.target);
+});
 
 main.addEventListener("input", (event) => {
+  if (event.target.form?.dataset.form === "admin-details") admin.detailsDraft = readAdminDetails(event.target.form);
+  if (event.target.dataset.control === "opponent-search") {
+    if (!event.isComposing) searchOpponents(event.target);
+    return;
+  }
   if (event.target.dataset.control === "admin-bulk-query") {
     if (!event.isComposing) searchAdminBulk(event.target);
     return;

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { patchTeamDetails } from "./catalog-details.mjs";
 
 const schema = `
   CREATE SCHEMA IF NOT EXISTS pocket_tactician;
@@ -102,6 +103,21 @@ export async function openPostgresDatabase({ connectionString, pool: injectedPoo
     return rows[0] ?? null;
   }
 
+  async function writeCatalog(change) {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const result = await change(client);
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   return {
     catalog: {
       async read() {
@@ -125,29 +141,30 @@ export async function openPostgresDatabase({ connectionString, pool: injectedPoo
         }
       },
       async updateTactics(changes) {
-        const client = await pool.connect();
-        try {
-          await client.query("BEGIN");
+        return writeCatalog(async (client) => {
           const ids = changes.map(({ id }) => id);
           const { rows } = await client.query(`SELECT id FROM pocket_tactician.public_teams
             WHERE id = ANY($1::text[]) ORDER BY id FOR UPDATE`, [ids]);
-          if (rows.length !== ids.length) {
-            await client.query("ROLLBACK");
-            return null;
-          }
+          if (rows.length !== ids.length) return null;
           const updated = await client.query(`UPDATE pocket_tactician.public_teams AS team
             SET payload = team.payload || changes.value
             FROM jsonb_array_elements($1::jsonb) AS changes(value)
             WHERE team.id = changes.value ->> 'id' RETURNING team.id, team.payload`, [JSON.stringify(changes)]);
           const byId = new Map(updated.rows.map(({ id, payload }) => [id, payload]));
-          await client.query("COMMIT");
           return ids.map((id) => byId.get(id));
-        } catch (error) {
-          await client.query("ROLLBACK").catch(() => {});
-          throw error;
-        } finally {
-          client.release();
-        }
+        });
+      },
+      async updateDetails(change) {
+        return writeCatalog(async (client) => {
+          const { rows } = await client.query(`SELECT payload FROM pocket_tactician.public_teams
+            WHERE id = $1 FOR UPDATE`, [change.id]);
+          const updated = patchTeamDetails(rows[0]?.payload, change);
+          if (updated) {
+            await client.query("UPDATE pocket_tactician.public_teams SET payload = $2::jsonb WHERE id = $1",
+              [change.id, JSON.stringify(updated)]);
+          }
+          return updated;
+        });
       },
     },
     catalogOwner: {

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { patchTeamDetails } from "./catalog-details.mjs";
 
 const SQLITE_CONSTRAINT_PRIMARYKEY = 1555;
 
@@ -137,6 +138,18 @@ export function openDatabase({ path, legacyCatalogPath } = {}) {
       WHERE user_id = ? AND revision = ? RETURNING revision
     `);
 
+    function writeCatalog(change) {
+      database.exec("BEGIN IMMEDIATE");
+      try {
+        const result = change();
+        database.exec("COMMIT");
+        return result;
+      } catch (error) {
+        database.exec("ROLLBACK");
+        throw error;
+      }
+    }
+
     return {
       catalog: {
         read: () => readTeams.all().map(({ payload }) => JSON.parse(payload)),
@@ -151,21 +164,21 @@ export function openDatabase({ path, legacyCatalogPath } = {}) {
           }
         },
         updateTactics(changes) {
-          database.exec("BEGIN IMMEDIATE");
-          try {
+          return writeCatalog(() => {
             const rows = changes.map(({ id }) => readTeam.get(id));
-            if (rows.some((row) => !row)) {
-              database.exec("ROLLBACK");
-              return null;
-            }
+            if (rows.some((row) => !row)) return null;
             const teams = changes.map((change, index) => ({ ...JSON.parse(rows[index].payload), ...change }));
             for (const team of teams) updateTeam.run(JSON.stringify(team), team.id);
-            database.exec("COMMIT");
             return teams;
-          } catch (error) {
-            database.exec("ROLLBACK");
-            throw error;
-          }
+          });
+        },
+        updateDetails(change) {
+          return writeCatalog(() => {
+            const current = readTeam.get(change.id);
+            const updated = current ? patchTeamDetails(JSON.parse(current.payload), change) : null;
+            if (updated) updateTeam.run(JSON.stringify(updated), change.id);
+            return updated;
+          });
         },
       },
       catalogOwner: {

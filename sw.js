@@ -1,4 +1,4 @@
-const cacheName = "pocket-tactician-v27";
+const cacheName = "pocket-tactician-v28";
 const shell = [
   "./",
   "./index.html",

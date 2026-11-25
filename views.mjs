@@ -95,12 +95,88 @@ function opponentTactics(team) {
   </details>`;
 }
 
+const opponentLeagues = [
+  ["K리그1", "K League 1", "K리그 1", "케이리그1"],
+  ["K리그2", "K League 2", "K리그 2", "케이리그2"],
+  ["프리미어리그", "Premier League", "English Premier League", "EPL"],
+  ["라리가", "La Liga"],
+  ["분데스리가", "Bundesliga"],
+  ["리그 1", "Ligue 1"],
+];
+const opponentNameAliases = {
+  "arsenal": "아스널 아스날 Arsenal",
+  "arsenalfc": "아스널 아스날",
+  "liverpool": "Liverpool",
+  "liverpoolfc": "리버풀",
+  "mancity": "Manchester City Man City 맨시티",
+  "manchestercityfc": "맨체스터시티 맨시티",
+  "manchesterunitedfc": "맨체스터유나이티드 맨유 Man United",
+  "chelseafc": "첼시",
+  "tottenhamhotspurfc": "토트넘 토튼햄",
+  "barcelona": "FC Barcelona",
+  "fcbarcelona": "바르셀로나 바르샤",
+  "realmadridcf": "레알마드리드",
+  "atleticomadrid": "아틀레티코마드리드 AT마드리드",
+  "parissaintgermainfc": "파리생제르맹 PSG",
+  "fcbayernmunich": "바이에른뮌헨 Bayern München",
+  "borussiadortmund": "보루시아도르트문트",
+  "daejeonhanacitizen": "대전하나시티즌 대전",
+  "jeonbukhyundaimotors": "전북현대모터스 전북",
+  "pohangsteelers": "포항스틸러스 포항",
+  "fc서울": "FC Seoul",
+  "fc안양": "FC Anyang",
+  "울산hd": "Ulsan HD Ulsan Hyundai 울산현대",
+  "강원fc": "Gangwon FC",
+  "광주fc": "Gwangju FC",
+  "부천fc": "Bucheon FC",
+  "김천상무": "Gimcheon Sangmu",
+  "인천유나이티드": "Incheon United",
+  "제주sk": "Jeju SK Jeju United",
+};
+
+function opponentSearchKey(value = "") {
+  return value.normalize("NFKD").replace(/\p{M}/gu, "").normalize("NFC")
+    .toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+}
+
+const leagueAliases = new Map(opponentLeagues.flatMap((names) =>
+  names.map((name) => [opponentSearchKey(name), names])));
+
 function opponentCards(teams, activeId) {
   return teams.map((team) => {
     const active = team.id === activeId;
     return `<button type="button" class="opponent-card${active ? " selected" : ""}" data-action="select-opponent" data-id="${escapeHtml(team.id)}" aria-pressed="${active}">
-      ${crest(team)}<span class="opponent-copy"><strong>${escapeHtml(team.name)}</strong><small>${escapeHtml(team.league)}</small></span>
+      ${crest(team)}<strong>${escapeHtml(team.name)}</strong>
     </button>`;
+  }).join("");
+}
+
+export function renderOpponentGroups(teams, activeId, query = "", openLeagues = []) {
+  const terms = query.split(/\s+/).map(opponentSearchKey).filter(Boolean);
+  const open = new Set(openLeagues);
+  const groups = new Map();
+  let count = 0;
+  for (const team of teams) {
+    const leagueName = team.league?.trim() || "기타 클럽";
+    const leagueNames = leagueAliases.get(opponentSearchKey(leagueName)) ?? [leagueName];
+    const label = leagueNames[0];
+    const name = team.name.replace(/\s*\(20\d{2}(?:\/\d{2})?\)$/, "");
+    const alias = opponentNameAliases[team.id] ?? opponentNameAliases[opponentSearchKey(name)] ?? "";
+    const searchText = [team.name, team.short, alias, ...leagueNames].map(opponentSearchKey).join(" ");
+    if (!terms.every((term) => searchText.includes(term))) continue;
+    if (!groups.has(label)) groups.set(label, []);
+    groups.get(label).push(team);
+    count += 1;
+  }
+  const collator = new Intl.Collator("ko", { numeric: true });
+  const sorted = [...groups.entries()].sort(([a], [b]) => collator.compare(a, b));
+  const status = terms.length ? `<p class="opponent-result-status" role="status">${count ? `검색 결과 ${count}팀` : "검색 결과가 없어요. 팀 이름이나 리그를 다시 확인하세요."}</p>` : "";
+  return status + sorted.map(([label, members]) => {
+    const clubs = [...members].sort((a, b) => collator.compare(a.name, b.name));
+    return `<details class="opponent-league" data-opponent-league="${escapeHtml(label)}"${terms.length || open.has(label) ? " open" : ""}>
+      <summary>${escapeHtml(label)}<span class="opponent-league-count">${clubs.length}팀</span></summary>
+      <div class="opponent-list">${opponentCards(clubs, activeId)}</div>
+    </details>`;
   }).join("");
 }
 
@@ -169,7 +245,10 @@ export function renderSimulation(state) {
       <div class="matchup-teams">${matchupTeam(squadIdentity(squad), squad, "내 스쿼드")}<span class="matchup-score" aria-hidden="true">VS</span>${matchupTeam(opponent, awaySquad, "상대팀")}</div>
       ${opponentTactics(opponent)}
       <h3 id="opponent-title">상대 클럽</h3>
-      <div class="opponent-list" role="group" aria-labelledby="opponent-title">${opponentCards(getTeamCatalog(), opponent.id)}</div>
+      <label class="control-field opponent-search" for="opponent-search"><span>클럽·리그 검색</span>
+        <input id="opponent-search" type="search" data-control="opponent-search" aria-controls="opponent-results" autocomplete="off" maxlength="120" placeholder="예: 서울, Arsenal, K리그1" value="${escapeHtml(state.opponentQuery ?? "")}">
+      </label>
+      <div class="opponent-results" id="opponent-results" role="group" aria-labelledby="opponent-title" data-opponent-results>${renderOpponentGroups(getTeamCatalog(), opponent.id, state.opponentQuery, state.opponentOpenLeagues)}</div>
     </section>
     <section class="panel" aria-labelledby="plan-title">
       <div class="panel-title"><h2 id="plan-title">전술 및 교체</h2></div>

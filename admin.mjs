@@ -65,13 +65,50 @@ function playerFields(player, index) {
   </li>`;
 }
 
-function registeredTeams(teams) {
+function registeredTeams(teams, { busy, editingTacticsId, editingDetailsId }) {
   return `<section class="panel admin-teams">
     <div class="panel-title"><h2>등록된 공용 팀</h2><span class="formation-chip">${teams.length}팀</span></div>
     ${teams.length ? `<ul>${teams.map((team) => `<li>${crest(team)}
-      <div><strong>${esc(team.name)}</strong><small>${esc(team.league || "관리자 등록")} · ${esc(team.formation)} · ${esc(TACTICS[team.tactic]?.name)}</small></div>
-      <button class="btn quiet" type="button" data-action="admin-edit-tactics" data-id="${esc(team.id)}">전술 수정</button>
+      <div class="admin-team-identity"><strong>${esc(team.name)}</strong><small>${esc(team.league || "관리자 등록")} · ${esc(team.formation)} · ${esc(TACTICS[team.tactic]?.name)}</small></div>
+      <div class="admin-team-actions">
+        <button class="btn quiet" type="button" data-action="admin-edit-details" data-id="${esc(team.id)}" aria-label="${esc(team.name)} 색상·선수 이름 수정" aria-pressed="${team.id === editingDetailsId}"${busy ? " disabled" : ""}>색상·선수 이름</button>
+        <button class="btn quiet" type="button" data-action="admin-edit-tactics" data-id="${esc(team.id)}" aria-label="${esc(team.name)} 전술 수정" aria-pressed="${team.id === editingTacticsId}"${busy ? " disabled" : ""}>전술 수정</button>
+      </div>
     </li>`).join("")}</ul>` : '<p class="admin-note">등록된 공용 팀이 없어요.</p>'}
+  </section>`;
+}
+
+function detailsForm(team, busy, draft) {
+  const changes = draft?.id === team.id ? draft : undefined;
+  const draftNames = new Map((changes?.players ?? []).map(({ id, name }) => [id, name]));
+  const draftColor = changes?.color ?? team.color;
+  const color = /^#[\da-f]{6}$/i.test(draftColor) ? draftColor : defaultColor;
+  return `<section class="panel admin-details" id="admin-details-panel" aria-labelledby="admin-details-title">
+    <div class="panel-title">
+      ${crest(team)}
+      <div><h2 id="admin-details-title">${esc(team.name)} 명단 수정</h2><p>공용 팀의 대표 색상과 선수 이름을 수정해요.</p></div>
+    </div>
+    <form data-form="admin-details" data-id="${esc(team.id)}">
+      <fieldset class="admin-fieldset"${busy ? " disabled" : ""}>
+        <label class="admin-field admin-details-color">팀 색상<input type="color" name="color" value="${color}"></label>
+        <div class="admin-details-roster">
+          <h3>선수 이름</h3>
+          <ul class="admin-details-list">
+            ${team.players.map((player, index) => {
+              const label = [player.shirtNumber ? `${player.shirtNumber}번` : "", player.position].filter(Boolean).join(" · ");
+              return `<li><label class="admin-details-player">
+                <span>${esc(label || `선수 ${index + 1}`)}</span>
+                <input name="playerName" data-player-id="${esc(player.id)}" aria-label="${esc(`${index + 1}번째 선수, ${player.name} 이름`)}" maxlength="48" autocomplete="off" required value="${esc(draftNames.get(player.id) ?? player.name)}">
+              </label></li>`;
+            }).join("")}
+          </ul>
+        </div>
+        <div class="admin-tactics-actions">
+          <button class="btn quiet" type="button" data-action="admin-cancel-details">닫기</button>
+          <button class="btn primary" type="submit">${busy ? "저장 중…" : "명단 저장"}</button>
+        </div>
+      </fieldset>
+    </form>
   </section>`;
 }
 
@@ -253,7 +290,7 @@ function savedSquads(savedTeams, activeTeamId, busy) {
   </section>`;
 }
 
-export function renderAdmin({ connected, authenticated, busy, error, success, footballAvailable, aiAvailable, review, draft, teams = [], savedTeams = [], activeTeamId, bulk, access, editingTacticsId, googleConfigured }) {
+export function renderAdmin({ connected, authenticated, busy, error, success, footballAvailable, aiAvailable, review, draft, teams = [], savedTeams = [], activeTeamId, bulk, access, editingTacticsId, editingDetailsId, detailsDraft, googleConfigured }) {
   const actions = authenticated
     ? '<a class="btn secondary" href="#squad">스쿼드에서 팀 만들기</a><button class="btn quiet" type="button" data-action="admin-logout">관리 종료</button>'
     : "";
@@ -272,9 +309,10 @@ export function renderAdmin({ connected, authenticated, busy, error, success, fo
     </section>`;
   }
   const editingTeam = teams.find(({ id }) => id === editingTacticsId);
+  const detailsTeam = teams.find(({ id }) => id === editingDetailsId);
   return `${header}${message}<div class="admin-layout">
-    <div class="admin-editor">${editingTeam ? tacticsForm(editingTeam, busy) : ""}${bulk ? bulkRosterForm(bulk, busy) : ""}${savedTeams.length ? savedSquads(savedTeams, activeTeamId, busy) : ""}${footballAvailable ? footballFields(busy) : ""}
+    <div class="admin-editor">${detailsTeam ? detailsForm(detailsTeam, busy, detailsDraft) : ""}${editingTeam ? tacticsForm(editingTeam, busy) : ""}${bulk ? bulkRosterForm(bulk, busy) : ""}${savedTeams.length ? savedSquads(savedTeams, activeTeamId, busy) : ""}${footballAvailable ? footballFields(busy) : ""}
       ${teamForm(draft ?? blankAdminDraft(), { busy, aiAvailable, review })}</div>
-    ${registeredTeams(teams)}
+    ${registeredTeams(teams, { busy, editingTacticsId, editingDetailsId })}
   </div>`;
 }

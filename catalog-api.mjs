@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import { promisify } from "node:util";
 import { FORMATIONS, POSITIONS, TACTICS } from "./squads.mjs";
 import { getPlayerSkills } from "./player-profiles.mjs";
+import { patchTeamDetails } from "./catalog-details.mjs";
 
 const MAX_PLAYERS = 40;
 const MAX_BULK_TEAMS = 40;
@@ -211,6 +212,30 @@ function parseTacticsChanges(teams) {
   });
 }
 
+function parseDetailsChanges(data) {
+  const { id, color, players = [] } = data ?? {};
+  if (typeof id !== "string" || !/^managed-[\da-f-]{32,36}$/.test(id)) {
+    throw new ApiError(400, "등록된 공용 팀을 선택해 주세요.");
+  }
+  if (color !== undefined && (typeof color !== "string" || !/^#[0-9a-f]{6}$/i.test(color))) {
+    throw new ApiError(400, "팀 색상을 확인해 주세요.");
+  }
+  if (!Array.isArray(players) || players.length > MAX_PLAYERS) {
+    throw new ApiError(400, "수정할 선수 명단을 확인해 주세요.");
+  }
+  if (color === undefined && !players.length) throw new ApiError(400, "수정할 항목을 입력해 주세요.");
+  const ids = new Set();
+  const names = players.map((player, index) => {
+    const playerId = player?.id;
+    if (typeof playerId !== "string" || !/^[^\x00-\x20\x7f]{1,100}$/.test(playerId) || ids.has(playerId)) {
+      throw new ApiError(400, "수정할 선수를 한 번씩 선택해 주세요.");
+    }
+    ids.add(playerId);
+    return { id: playerId, name: requireText(player.name, `${index + 1}번 선수 이름`, 48) };
+  });
+  return { id, color, players: names };
+}
+
 export function sendJson(response, status, data, head = false) {
   const body = JSON.stringify(data);
   response.writeHead(status, {
@@ -338,7 +363,15 @@ function createStore(catalogPath) {
       return { next: teams.map((team) => updated.get(team.id) ?? team), result };
     });
   }
-  return { read, add: (team) => addMany([team]), addMany, updateTactics };
+  function updateDetails(change) {
+    return writeTeams((teams) => {
+      const current = teams.find(({ id }) => id === change.id);
+      const updated = patchTeamDetails(current, change);
+      if (!updated) return null;
+      return { next: teams.map((team) => team === current ? updated : team), result: updated };
+    });
+  }
+  return { read, add: (team) => addMany([team]), addMany, updateTactics, updateDetails };
 }
 
 async function readProvider(fetchImpl, url, request, message) {
@@ -419,6 +452,7 @@ const adminRoutes = new Map([
   ["/api/admin/teams", "POST"],
   ["/api/admin/teams/bulk", "POST"],
   ["/api/admin/teams/tactics", "POST"],
+  ["/api/admin/teams/details", "POST"],
   ["/api/admin/football-draft", "POST"],
   ["/api/admin/ai-review", "POST"],
 ]);
@@ -578,6 +612,10 @@ export function createCatalogApi({
         const teams = await store.updateTactics(changes);
         if (!teams) throw new ApiError(404, "목록에서 팀을 찾을 수 없어요. 공용 팀 목록을 새로 불러와 주세요.");
         sendJson(response, 200, { teams });
+      } else if (path === "/api/admin/teams/details") {
+        const team = await store.updateDetails(parseDetailsChanges(data));
+        if (!team) throw new ApiError(404, "팀이나 선수를 찾을 수 없어요. 공용 팀 목록을 새로 불러와 주세요.");
+        sendJson(response, 200, { team });
       } else {
         const team = assignTeamId(parseTeamDraft(data), `managed-${randomUUID()}`);
         await store.add(team);
